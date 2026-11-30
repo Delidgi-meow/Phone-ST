@@ -20,7 +20,7 @@ export function openThreadProfile(screen,thread,api){
         '<div class="gp-profile-fields"><label>'+L('Имя в твоих контактах','Your saved name')+'<input id="gp-profile-name" maxlength="60" value="'+esc(t.name)+'"></label>'+
         (!t.isGroup?'<label>'+L('Ник','Handle')+'<input id="gp-profile-handle" maxlength="21" value="'+esc(handle)+'"></label><label>'+L('Номер телефона','Phone number')+'<div class="gp-profile-number-row"><input id="gp-profile-number" maxlength="60" value="'+esc(t.number)+'"><button type="button" id="gp-profile-number-generate" title="'+L('Сгенерировать номер','Generate number')+'" aria-label="'+L('Сгенерировать номер','Generate number')+'">'+I('fa-rotate-right')+'</button></div></label>':'')+
         '<button class="gp-web-primary" id="gp-profile-save">'+L('Сохранить изменения','Save changes')+'</button></div>'+
-        '<div class="gp-profile-actions">'+(!t.isGroup?'<button data-profile-legacy="gp-sms-block">'+I(isSmsBlocked(t.key)?'fa-lock-open':'fa-ban')+' '+L(isSmsBlocked(t.key)?'Разблокировать SMS':'Заблокировать SMS',isSmsBlocked(t.key)?'Unblock SMS':'Block SMS')+'</button>':'<button data-profile-legacy="gp-add-member">'+I('fa-user-plus')+' '+L('Добавить участника','Add a member')+'</button><button data-profile-legacy="gp-kick-member">'+I('fa-user-minus')+' '+L('Убрать участника','Remove a member')+'</button>')+
+        '<div class="gp-profile-actions">'+(!t.isGroup?'<button type="button" data-share-contact-name>'+I('fa-address-card')+' '+L('Показать, как записан контакт','Share saved contact name')+'</button>':'')+(!t.isGroup?'<button data-profile-legacy="gp-sms-block">'+I(isSmsBlocked(t.key)?'fa-lock-open':'fa-ban')+' '+L(isSmsBlocked(t.key)?'Разблокировать SMS':'Заблокировать SMS',isSmsBlocked(t.key)?'Unblock SMS':'Block SMS')+'</button>':'<button data-profile-legacy="gp-add-member">'+I('fa-user-plus')+' '+L('Добавить участника','Add a member')+'</button><button data-profile-legacy="gp-kick-member">'+I('fa-user-minus')+' '+L('Убрать участника','Remove a member')+'</button>')+
         (screen.querySelector('#gp-tin-open')?'<button data-profile-legacy="gp-tin-open">'+I('fa-fire')+' '+L('Анкета в Тиндере','Dating profile')+'</button>':'')+
         '<button class="gp-profile-danger" data-profile-legacy="gp-del">'+I('fa-trash-can')+' '+L(t.isGroup?'Удалить чат':'Удалить контакт',t.isGroup?'Delete chat':'Delete contact')+'</button></div></div>','thread:'+t.key);
     shade.classList.add('gp-contact-profile-shade');
@@ -33,7 +33,13 @@ export function openThreadProfile(screen,thread,api){
     file.onchange=async()=>{
         if(!file.files[0])return;avatarButton.disabled=true;
         try{const data=await compressImage(file.files[0],512,.85);const url=await saveBase64AsFile(data.slice(data.indexOf(',')+1),'glassphone','contact_'+Date.now(),'jpeg');
-            if(getMeta()!==root||!shade.isConnected)return;setContactAvatar(t.key,url);avatarButton.innerHTML='<img src="'+esc(url)+'" alt="">';shade.querySelector('.gp-contact-profile-backdrop').style.backgroundImage='url('+JSON.stringify(url)+')';api.changed();
+            if(getMeta()!==root||!shade.isConnected)return;
+            if(t.isGroup){
+                closePhoneSheet(shade);
+                api.groupPhoto(t,url,data);
+                return;
+            }
+            setContactAvatar(t.key,url);avatarButton.innerHTML='<img src="'+esc(url)+'" alt="">';shade.querySelector('.gp-contact-profile-backdrop').style.backgroundImage='url('+JSON.stringify(url)+')';api.changed();
         }catch(e){api.toast(L('Не удалось загрузить фото','Could not upload photo'),'fa-circle-exclamation');}finally{if(shade.isConnected)avatarButton.disabled=false;}
     };
     shade.querySelector('#gp-profile-number-generate')?.addEventListener('click',()=>{shade.querySelector('#gp-profile-number').value=randomNumber();});
@@ -48,6 +54,13 @@ export function openThreadProfile(screen,thread,api){
         }
         api.changed();closePhoneSheet(shade);api.render();api.toast(L('Изменения сохранены','Changes saved'),'fa-check');
     };
+    shade.querySelector('[data-share-contact-name]')?.addEventListener('click',()=>{
+        if(getMeta()!==root)return;
+        const saved=getThread(t.key)?.name;
+        if(!saved)return;
+        closePhoneSheet(shade);
+        api.shareContactName(t.key,L('Ты у меня в телефоне записан(а) как «','I saved you in my phone as “')+saved+L('».','”.'));
+    });
     shade.querySelector('[data-profile-wall]').onclick=()=>{closePhoneSheet(shade);editThreadAppearance(screen,t.key,api);};
     shade.querySelector('[data-profile-call]')?.addEventListener('click',()=>{closePhoneSheet(shade);api.call(t);});
     shade.querySelectorAll('[data-profile-legacy]').forEach(b=>b.onclick=()=>{

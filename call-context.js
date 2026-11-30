@@ -124,7 +124,7 @@ export async function buildPhoneConversationContext(contact,{medium='call',trans
             : 'You are continuing a private roleplay '+channel+' '+(members.length?'in group '+JSON.stringify(original)+'; reply only as its established members '+JSON.stringify(members):'as '+JSON.stringify(original))+'. Use the character definitions and established story events below as canon. Return only the requested app JSON, without adding a roleplay turn.',
         'ROLE BINDING: the human player is '+JSON.stringify(ctx.name1||'User')+'. The USER PERSONA section describes that player, not your identity. '+(social?'Write only as the accounts requested by the task, each in their own voice; never invent a post or comment by the human player.':members.length||medium==='story'?'Only the listed characters may supply incoming replies.':'Your only speaker is '+JSON.stringify(original)+'; the addressee is '+JSON.stringify(ctx.name1||'User')+'.')+' Never complete a turn, quote a new reply, choose an action or write first-person thoughts for the player.',
         social?'RELEVANT PUBLIC ACCOUNTS / CHARACTERS: '+JSON.stringify(participants)+'. A post author, commenter, media creator and reply recipient are separate roles.':members.length?'GROUP IDENTITY: '+JSON.stringify(original)+'; members '+JSON.stringify(members)+'. Each member keeps their own voice and knowledge.':
-            'CONTACT IDENTITY: canonical character '+JSON.stringify(original)+'; permanent key '+JSON.stringify(key)+'; saved by the user as '+JSON.stringify(label)+'. The saved name is their personal label for the same person, not a new identity. Know how the user named this contact.',
+            'CONTACT IDENTITY: canonical character '+JSON.stringify(original)+'; permanent key '+JSON.stringify(key)+'; saved by the user as '+JSON.stringify(label)+'. The saved name is their personal label for the same person, not a new identity. Use the exact saved name if the player asks how you are saved or shows you your contact entry. React to it naturally if revealed. Keep that saved label separate from your canonical identity; do not bring it up unprompted.',
         cards.map(({item,fields})=>formatCard(fields,item.recipient)).join('\n\n')
     ];
     if (!publicOnly && ['call', 'sms', 'direct'].includes(medium)) {
@@ -134,6 +134,10 @@ export async function buildPhoneConversationContext(contact,{medium='call',trans
             const purchases = shopOrdersContext(root);
             if (purchases) blocks.push(purchases);
         }
+    }
+    if (medium === 'sms' && members.length) {
+        const event = root.groupPhotoEvents?.[key]?.at(-1);
+        if (event) blocks.push('GROUP HISTORY: ' + JSON.stringify(event.actor) + ' updated this group’s photo. Treat this as a group event, not a text message.');
     }
     if(persona)blocks.push('=== USER PERSONA ===\n'+clip(persona,4000));
     if(summary)blocks.push('=== EXISTING STORY SUMMARY / MEMORY ===\n'+summary);

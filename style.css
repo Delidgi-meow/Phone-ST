@@ -6120,3 +6120,26 @@ body.gp-native-shell #gp-phone#gp-phone>.gp-statusbar{padding-top:22px!important
 
 /* Keep contact search rows mounted without overriding their hidden state. */
 #gp-phone .gp-book-list [data-book-contact][hidden] { display: none; }
+
+#gp-phone .gp-group-photo-event {
+    display: grid;
+    justify-items: center;
+    gap: 9px;
+    flex: 0 0 auto;
+    margin: 6px 12px 14px;
+}
+#gp-phone .gp-group-photo-event > span {
+    padding: 5px 12px;
+    border-radius: 16px;
+    background: var(--gp-glass);
+    color: var(--gp-text);
+    font-size: 12px;
+    text-align: center;
+}
+#gp-phone .gp-group-photo-event > img {
+    width: 112px;
+    height: 112px;
+    object-fit: cover;
+    border-radius: 50%;
+    cursor: zoom-in;
+}

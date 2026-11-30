@@ -72,7 +72,7 @@ import {
     regenerateTweet, regenerateIgPost, refreshFeed,
     compressImage, setContactAvatar, getContactAvatar, avatarForAuthor, setUserAvatar, getUserAvatar,
     timeAgo, makeHandle, getUserName, generatePostImage as requestPostImage, cancelImageGen, isImageGenAvailable, resolveAuthorKey,
-    handleFor, setContactHandle, setUserHandle, getUserHandle, describePostImage, generatePrivateSmsReply, logSocialToChat, getSocialJournalEntries, logIgPost, logFeedDigest,
+    handleFor, setContactHandle, setUserHandle, getUserHandle, describePostImage, generatePrivateSmsReply, generateGroupPhotoReplies, logSocialToChat, getSocialJournalEntries, logIgPost, logFeedDigest,
     settleSocialPost, maybeGenerateStoryEvent, resolveStoryEvent, generateAdvertisingOffers,
     getStories, activeStories, addStory, deleteStory, bumpStoryViews, toggleStoryLike, generateContactStories, generateStoryReactions,
     generateRepLabel, generateGroupChats,
@@ -2166,8 +2166,15 @@ function renderThread(screen) {
 
     let bubbles = '';
     let lastDay = '';
-    for (let mi = 0; mi < t.messages.length; mi++) {
-        const m = t.messages[mi];
+    const photoEvents = t.isGroup ? getMeta().groupPhotoEvents?.[t.key] || [] : [];
+    let nextPhoto = 0;
+    for (let mi = 0; mi <= t.messages.length;) {
+        const message = t.messages[mi];
+        const nextEvent = photoEvents[nextPhoto];
+        const photo = nextEvent && (!message || nextEvent.beforeIndex <= message.idx) ? nextEvent : null;
+        if (!message && !photo) break;
+        if (photo) nextPhoto++;
+        const m = photo ? {time:new Date(photo.rpAt)} : message;
         if (m.time) {
             const day = `${m.time.getDate()}.${m.time.getMonth()}.${m.time.getFullYear()}`;
             if (day !== lastDay) {
@@ -2181,6 +2188,11 @@ function renderThread(screen) {
                 const label = isToday ? 'Сегодня' : `${String(m.time.getDate()).padStart(2, '0')}.${String(m.time.getMonth() + 1).padStart(2, '0')}`;
                 bubbles += `<div class="gp-day"><span>${label}</span></div>`;
             }
+        }
+        if (photo) {
+            const caption = photo.actor + (lang()==='en' ? ' updated the group photo' : ' обновил(а) фотографию группы');
+            bubbles += `<div class="gp-group-photo-event" data-gp-content><span>${esc(caption)}</span><img src="${esc(photo.image)}" alt="" loading="lazy" data-zoom></div>`;
+            continue;
         }
         const tm = m.time ? fmtTime(m.time) : '';
         // Фото в смс: реальное (юзер приложила) или заглушка с описанием (ММС от персонажа)
@@ -2212,6 +2224,7 @@ function renderThread(screen) {
             <div class="gp-bubble${m.img&&m.mediaKind!=='sticker'?' gp-photo-bubble':''}${m.voice ? ' gp-bubble-voice' : ''}${m.mediaKind==='sticker'&&m.img&&!m.text?.trim()?' gp-sticker-bubble':''}${m.text?.trim()?' gp-has-message-text':''}" data-bmi="${mi}">${senderLabel}${stickerWithText?'':media}${shotHtml(m)}${m.img&&m.mediaKind!=='sticker'?`<div class="gp-photo-caption">${body}</div>`:body}<button class="gp-sms-del" data-smsdel="${mi}" title="Удалить">${ic('fa-xmark')}</button>${reactChip}</div>
             ${tm || mi===t.messages.length-1 ? `<div class="gp-bubble-time gp-sms-message-foot">${tm?`<span>${esc(tm)}</span>`:''}${mi===t.messages.length-1?`<button type="button" class="gp-sms-inline-regen" id="gp-regen" title="${m.dir==='in'?'Другой ответ':'Получить ответ'}" aria-label="${m.dir==='in'?'Другой ответ':'Получить ответ'}" ${sending?'disabled':''}>${ic('fa-rotate-right')}</button>`:''}</div>` : ''}
         </div>`;
+        mi++;
     }
 
     const typing = typingKey === t.key
@@ -2264,6 +2277,11 @@ function renderThread(screen) {
 
     screen.querySelectorAll('[data-queue-remove]').forEach(button=>button.onclick=()=>{smsQueue(t.key).splice(Number(button.dataset.queueRemove),1);render();});
     const threadApi = {render,toast,deleted:()=>{currentScreen='list';currentThreadKey=null;render();updateFabBadge();},changed:()=>{updatePhoneInjection();applyChatHiding();},call:contact=>{const pending=startPhoneCall(contact);goto('phone');pending.finally(()=>render()).catch(e=>toast(e.message,'fa-circle-exclamation'));}};
+    threadApi.groupPhoto = updateGroupPhoto;
+    threadApi.shareContactName = (key,text) => {
+        if (sending || batchSending) { toast('Дождись текущего ответа'); return; }
+        void doSend(key,{text});
+    };
     decorateThreadHeader(screen,t,threadApi);
     bindMessageForwarding(screen, {
         view: 'sms:' + t.key, header: screen.querySelector('.gp-thread-header'), composer: screen.querySelector('.gp-inputbar'),
@@ -6698,6 +6716,35 @@ async function insertGhostReply(name, mesText) {
         }
         if (typeof ctx.saveChat === 'function') await ctx.saveChat();
     }, 1500);
+}
+
+async function updateGroupPhoto(thread, url, image) {
+    const owner = getMeta(), version = getSettings().phoneActivityVersion;
+    const event = {
+        actor:getUserName(), image:url,
+        beforeIndex:SillyTavern.getContext().chat.length,
+        rpAt:phoneEventTime().getTime(),
+    };
+    owner.groupPhotoEvents ||= {};
+    const events = owner.groupPhotoEvents[thread.key] ||= [];
+    events.push(event);
+    if (events.length > 100) events.shift();
+    setContactAvatar(thread.key,url);
+    render();
+    if (!phoneActivityAllowed(version)) return;
+    try {
+        const result = await generateGroupPhotoReplies(thread,event,image);
+        if (getMeta() !== owner || !phoneActivityAllowed(version) || owner.groupPhotoEvents?.[thread.key]?.at(-1) !== event) return;
+        const latest = getThread(thread.key);
+        if (!latest?.isGroup) return;
+        const memberKeys = new Set(latest.members.map(resolveContactKey));
+        result.replies = result.replies.filter(reply => memberKeys.has(resolveContactKey(reply.from)));
+        if (result.replies.length) await insertGhostReply(latest.originalName,privateSmsReplyTags(latest,result));
+    } catch (error) {
+        if (error.name !== 'AbortError' && getMeta() === owner) toast(lang()==='en'?'Photo updated. Could not get replies.':'Фото обновлено. Не удалось получить ответы.','fa-circle-exclamation');
+    } finally {
+        if (getMeta() === owner && currentScreen === 'thread' && currentThreadKey === thread.key) render();
+    }
 }
 
 function privateSmsReplyTags(thread, result) {

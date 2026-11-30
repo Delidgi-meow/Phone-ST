@@ -1463,6 +1463,38 @@ async function _describePostImageInner(post) {
 
 // SMS uses an isolated request: never let a recipient read other phone threads
 // through Tavern's full-history generation pipeline. Vision shares this path.
+export async function generateGroupPhotoReplies(thread, event, image) {
+    const owner = getMeta(), version = getSettings().phoneActivityVersion;
+    const members = thread.members || [];
+    if (!members.length || !phoneActivityAllowed(version)) return { replies: [] };
+    const name = thread.originalName || thread.name;
+    const header = await buildPhoneConversationContext({key:thread.key,name,originalName:name},
+        {medium:'sms',includeSms:false,members,utterance:'The group photo was updated.'});
+    const history = smsConversationHistory(thread.messages, {user:event.actor,peer:name,limit:16});
+    const prompt = header + '\nRECENT GROUP MESSAGES: ' + JSON.stringify(history)
+        + '\nNEW GROUP EVENT: ' + JSON.stringify({actor:event.actor,action:'updated the group photo'})
+        + '\nRespond to the group photo update itself with up to three short, natural chat messages. Only the listed members may reply. If nobody would comment, return an empty list. No actions, payments, plans, or emoji reactions to older messages. '
+        + uiLangLine() + '\nReturn {"replies":[{"from":"canonical member name","text":"message"}]}.';
+    const request = photo => socialGen(prompt + (photo
+        ? '\nThe new group photo is attached. React to visible details when relevant.'
+        : '\nThe photo contents are unavailable. You can react to the update, but do not invent what is pictured.'),
+        {app:'list',image:photo,maxTokens:450});
+    let raw;
+    try { raw = await request(image); }
+    catch (error) {
+        if (error.name === 'AbortError' || !image || getMeta() !== owner || !phoneActivityAllowed(version)) throw error;
+        raw = await request(null);
+    }
+    if (getMeta() !== owner || !phoneActivityAllowed(version)) return { replies: [] };
+    const result = parseJsonObject(raw);
+    if (!Array.isArray(result?.replies)) throw new Error('Не удалось прочитать реакцию на фото группы');
+    return { replies: result.replies.flatMap(reply => {
+        const text = typeof reply?.text === 'string' ? reply.text.trim().slice(0, 500) : '';
+        const from = text && members.find(member => resolveContactKey(member) === resolveContactKey(reply.from));
+        return from ? [{from,text}] : [];
+    }).slice(0, 3) };
+}
+
 export async function generatePrivateSmsReply({ threadKey, contactName, isGroup = false, members = [], messages, image = null, regenerate = false }) {
     requirePhoneApp(phoneAppForThread(threadKey || contactName));
     if (!phoneActivityAllowed()) throw Object.assign(new Error('Входящие отключены'), { name: 'AbortError' });

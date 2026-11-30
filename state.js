@@ -16,7 +16,7 @@ import { cleanContactName, contactNameKey, redirectedContactKey, resolveIdentity
 export const EXT_NAME = 'glassphone';
 // Версия для сверки инстансов (ПК ↔ айфон): видна в настройках и в консоли.
 // БАМПАТЬ при каждом коммите вместе с manifest.json!
-export const GP_VERSION = '2.58.39';
+export const GP_VERSION = '2.58.40';
 const META_KEY = 'glassphone';
 
 // ── Глобальные настройки ──
@@ -501,7 +501,7 @@ export function contactIdentityPrompt() {
     const aliases = getThreadList().filter(thread => !thread.isGroup && thread.name !== thread.originalName)
         .sort((a,b)=>Number(b.key===focus)-Number(a.key===focus)).slice(0, 60);
     if (!aliases.length) return '';
-    return 'CONTACT LABELS (canonical character = name saved by {{user}}). These are the same people, with the same lore and stable handles. Remember the saved label in conversations with that contact; never treat it as a new person or infer that unrelated characters know the address book. Use canonical character names in phone tags, not the saved labels:\n'
+    return 'CONTACT LABELS (canonical character = name saved by {{user}}). These are the same people, with the same lore and stable handles. The saved label is private. If the player shows the contact entry or asks the character to read their own entry, use the exact current label below and let them react naturally. Do not make them know it before it is revealed, treat it as a new person, or reveal other entries. Use canonical character names in phone tags, not the saved labels:\n'
         + aliases.map(thread => JSON.stringify(thread.originalName) + ' = ' + JSON.stringify(thread.name)).join('\n');
 }
 
@@ -607,6 +607,7 @@ export function delGroup(groupKey) {
     // Old group tags remain in the roleplay chat: hide their thread as well.
     hideContact(groupKey);
     m.groups = m.groups.filter(g => `group:${keyOf(g.name)}` !== groupKey);
+    if (m.groupPhotoEvents) delete m.groupPhotoEvents[groupKey];
     saveMeta();
 }
 export function updateGroupMembers(groupKey, members) {
