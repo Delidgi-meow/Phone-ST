@@ -242,8 +242,12 @@ export function renderBankApp(host, api) {
             event.preventDefault(); if (form.ownerRoot !== getMeta()) return;
             const f=form.elements, amount=roundMoney(f.amount.value);
             if (!(amount>0)) {showError(form,'Укажи сумму больше нуля');return;}
-            const label=s.transfer ? `Перевод · ${f.recipient.value.trim()}${f.label.value.trim() ? ' · '+f.label.value.trim() : ''}` : f.label.value.trim();
-            addTransaction({amount:s.sign*amount,label,category:s.transfer?'перевод':f.category.value});
+            const note = f.label.value.trim();
+            const recipient = s.transfer ? f.recipient.value.trim() : '';
+            if (s.transfer && !recipient) { showError(form, 'Укажи получателя'); return; }
+            const transfer = s.transfer ? { recipient, note } : null;
+            const label = transfer ? ['Перевод', recipient, note].filter(Boolean).join(' · ') : note;
+            addTransaction({ amount: s.sign * amount, label, category: transfer ? 'перевод' : f.category.value, transfer });
             s.tx={};
             api.updateInjection();navigate('bank');api.toast('Готово','fa-check');
         };

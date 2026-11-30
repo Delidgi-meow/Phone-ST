@@ -1,4 +1,4 @@
-import { isPhoneAppInstalled } from './state.js';
+import { isPhoneAppInstalled, resolveContactKey, contactOriginalName } from './state.js';
 import { parsePhoneJson } from './phone-text.js';
 
 import { getMeta, saveMeta, getRpDateTime, stripThink, getPhoneAppText as getPhoneMessageText } from './state.js';
@@ -127,7 +127,7 @@ export function fmtMoney(n) {
 // historyOnly — записать операцию, НЕ трогая баланс. Нужно, когда сумму уже
 // учёл инфоблок ролевой: иначе одна покупка списывалась дважды — сначала
 // дельтой инфоблока, потом ещё раз транзакцией из тега.
-export function addTransaction({ amount, label, category = 'другое', silent = false, historyOnly = false, payer = 'user', loanId = '', appPurchase = false }) {
+export function addTransaction({ amount, label, category = 'другое', silent = false, historyOnly = false, payer = 'user', loanId = '', appPurchase = false, transfer = null }) {
     const b = getBank();
     const amt = roundMoney(amount);
     if (!Number.isFinite(amt) || !amt) return null;
@@ -138,6 +138,10 @@ export function addTransaction({ amount, label, category = 'другое', silen
         category: String(category || 'другое').slice(0, 24), time: Date.now(),
     };
     if (external) { tx.external = true; tx.payer = String(payer).slice(0, 80); }
+    if (transfer && amt < 0 && !external) {
+        const recipient = String(transfer.recipient || '').trim().slice(0, 50);
+        if (recipient) tx.transfer = { recipient, note: String(transfer.note || '').trim().slice(0, 60) };
+    }
     if (loanId) tx.loanId = loanId;
     if (historyOnly) tx.synced = true;   // при удалении баланс не откатываем
     b.transactions.unshift(tx);
@@ -410,6 +414,36 @@ export function incomeExpenseTotals() {
         if (t.amount >= 0) income += t.amount; else expense += -t.amount;
     }
     return { income, expense };
+}
+
+// Only completed outgoing transfers from the bank app are shared here.
+export function bankTransfersContext(recipients = null) {
+    if (!isPhoneAppInstalled('bank')) return '';
+    const bank = getMeta().bank;
+    if (!Array.isArray(bank?.transactions)) return '';
+    const keys = recipients && new Set(recipients.filter(Boolean).map(resolveContactKey));
+    const transfers = [];
+    for (const tx of bank.transactions) {
+        if (!(tx?.amount < 0) || tx.external || tx.category !== 'перевод') continue;
+        // Older app versions stored the recipient and note in the display label.
+        const legacy = !tx.transfer && /^Перевод · ([^·]+?)(?: · (.*))?$/i.exec(tx.label || '');
+        const recipient = tx.transfer?.recipient || legacy?.[1]?.trim();
+        if (!recipient) continue;
+        const key = resolveContactKey(recipient);
+        if (keys && !keys.has(key)) continue;
+        transfers.push({
+            recipient: contactOriginalName(key, recipient),
+            amount: Math.abs(tx.amount),
+            currency: normalizeCurrency(bank.currency),
+            note: tx.transfer?.note ?? legacy?.[2] ?? '',
+        });
+        if (transfers.length === 8) break;
+    }
+    if (!transfers.length) return '';
+    return 'COMPLETED OUTGOING BANK TRANSFERS from the player to the named recipients. '
+        + 'The amounts have already been debited. A recipient can recognize their own incoming transfer and its note. '
+        + 'Other characters only know about it if told or shown. Never repeat the transfer, output a bank tag for it, or debit the balance again. '
+        + JSON.stringify(transfers).replace(/</g, '\\u003c');
 }
 
 // ── Сводка для инжекции в ролевую (короткая строка, только если банк активен) ──

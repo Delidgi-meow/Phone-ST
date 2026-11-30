@@ -1,5 +1,6 @@
 import { normalizePhoneSpaces } from './phone-text.js';
 import { shopOrdersContext } from './shop-context.js';
+import { bankTransfersContext } from './bank.js';
 import { getMeta, getThread, getSettings, isPhoneAppInstalled, phoneActivityAllowed, stripThink, resolveContactKey, contactOriginalName, getRpDateTime } from './state.js';
 import { birthdayMemoryLine } from './birthday-dates.js';
 import { logReq } from './debug-log.js';
@@ -126,8 +127,13 @@ export async function buildPhoneConversationContext(contact,{medium='call',trans
             'CONTACT IDENTITY: canonical character '+JSON.stringify(original)+'; permanent key '+JSON.stringify(key)+'; saved by the user as '+JSON.stringify(label)+'. The saved name is their personal label for the same person, not a new identity. Know how the user named this contact.',
         cards.map(({item,fields})=>formatCard(fields,item.recipient)).join('\n\n')
     ];
-    if(!publicOnly&&['call','sms','direct'].includes(medium)&&isPhoneAppInstalled('shop')){
-        const purchases=shopOrdersContext(root);if(purchases)blocks.push(purchases);
+    if (!publicOnly && ['call', 'sms', 'direct'].includes(medium)) {
+        const transfers = bankTransfersContext(members.length ? members : [key]);
+        if (transfers) blocks.push(transfers);
+        if (isPhoneAppInstalled('shop')) {
+            const purchases = shopOrdersContext(root);
+            if (purchases) blocks.push(purchases);
+        }
     }
     if(persona)blocks.push('=== USER PERSONA ===\n'+clip(persona,4000));
     if(summary)blocks.push('=== EXISTING STORY SUMMARY / MEMORY ===\n'+summary);
