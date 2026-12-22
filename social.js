@@ -3105,7 +3105,42 @@ export function circleProfiles(){
 
 export function currentVideoConfig(){return videoConfig(getSettings(),circleProfiles());}
 
-export async function generateCircle(description,key){
+// Resolve only the sender. Names mentioned in the scene may refer to other people.
+export async function circleReferences(sender){
+    const user=!sender, name=sender||getUserName(), key=user?'':resolveContactKey(name);
+    const settings=imgBucket()||{}, slay=slayActiveRefs(settings,name);
+    const matches=value=>!!value&&resolveContactKey(value)===key;
+    const main=!user&&(matches(slay?.member||mainCharName())||slayNames(slay?.charRef?.name).some(matches));
+    let refs=[];
+    if(slay){
+        const slot=user?slay.userRef:main?slay.charRef:slay.npcReferences.find(n=>
+            [...slayNames(n.name),...slayNames(n.aliases)].some(matches));
+        if(slayRefSrc(slot))refs.push({image:slayRefSrc(slot),description:slot.description});
+    }else if(user||main){
+        const mod=await loadImageExt();
+        if(mod?.folder&&!mod.builtin){
+            try{
+                const lib=await import('/scripts/extensions/third-party/'+mod.folder+'/src/references.js');
+                if(lib.collectCharacterLibraryReferences){
+                    refs=await lib.collectCharacterLibraryReferences(user?'user':'char','dataUrl',settings);
+                }
+            }catch{ /* Fork without a compatible character library. */ }
+        }
+    }
+    if(!user&&!refs.length){
+        const npc=npcEntries().find(n=>npcNames(n).some(matches));
+        if(npc&&npcImageSrc(npc))refs.push({image:npcImageSrc(npc),description:npc.description});
+    }
+    if(!refs.length){
+        const image=user?userAvatarUrl():getContactAvatar(key);
+        if(image)refs.push({image});
+    }
+    return refs.filter(r=>r?.image).slice(0,3).map(r=>({
+        image:r.image,description:String(r.description||'').slice(0,500),source:user?'user':'char'
+    }));
+}
+
+export async function generateCircle(description,key,refs=[]){
     const config=currentVideoConfig();
     if(!config)throw new Error('Выбери профиль в настройках генерации видео');
     const profileId=config.profile.id;
@@ -3121,7 +3156,7 @@ export async function generateCircle(description,key){
         if(profile)Object.assign(settings,profile,{apiKey:profile.apiKey||'',endpoint:profile.endpoint||''});
         ctl.signal.throwIfAborted();
         if(getMeta()!==owner)throw new ImageGenCancelled();
-        const src=await makeCircle(mod,settings,description,ctl.signal,config);
+        const src=await makeCircle(mod,settings,description,ctl.signal,config,refs);
         ctl.signal.throwIfAborted();
         if(getMeta()!==owner)throw new ImageGenCancelled();
         return src;

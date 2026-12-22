@@ -1,7 +1,8 @@
+import { useAssetReferences } from './circle-video.js';
 import { enqueueSms } from './sms-batch.js';
 import { uploadPhoneMedia, isVideoMedia, isGifMedia, circleHtml, bindCircles } from './phone-media.js';
 import { getMeta, isPhoneAppInstalled, phoneAppForThread } from './state.js';
-import { getUserName, isImageGenAvailable, generatePostImage, generateCircle, currentVideoConfig, cancelImageGen } from './social.js';
+import { getUserName, isImageGenAvailable, generatePostImage, generateCircle, circleReferences, currentVideoConfig, cancelImageGen } from './social.js';
 import { openPhoneSheet, closePhoneSheet } from './phone-modal.js';
 import { lang } from './i18n.js';
 import { openStickerPicker } from './sticker-picker.js';
@@ -65,6 +66,10 @@ export function openSmsImageCreator(host,thread,api,circle=false) {
     const shade=openPhoneSheet(host,circle?L('Видеокружок','Video circle'):L('Фото по описанию','Photo from description'),'<form class="gp-group-composer gp-sms-photo-form"><label>'+L('Что должно быть на фото','What should be in the photo')+'<textarea name="description" maxlength="2000" rows="4" required placeholder="'+L('Например: чашка кофе у окна, вечерний свет','For example: a cup of coffee by the window, evening light')+'"></textarea></label><label>'+L('Формат','Format')+'<select name="aspect"><option value="1:1">1:1</option><option value="9:16">9:16</option><option value="16:9">16:9</option></select></label><p role="status" data-photo-status></p><div class="gp-sms-photo-preview" data-photo-preview hidden></div><div class="gp-sms-photo-actions"><button type="submit" class="gp-web-primary" data-photo-generate>'+L('Создать фото','Generate photo')+'</button><button type="button" class="gp-web-textbutton" data-photo-cancel hidden>'+L('Остановить','Stop')+'</button><button type="button" class="gp-web-primary" data-photo-attach hidden>'+L('Прикрепить','Attach')+'</button></div></form>','thread:'+thread.key);
     const form=shade.querySelector('form'),status=shade.querySelector('[data-photo-status]'),generate=shade.querySelector('[data-photo-generate]'),attach=shade.querySelector('[data-photo-attach]'),cancel=shade.querySelector('[data-photo-cancel]');
     const config=circle?currentVideoConfig():null;
+    let refs=[];
+    const useRef=document.createElement('input');
+    useRef.type='checkbox';
+    useRef.checked=true;
     if(circle){
         bindCircles(form);
         form.elements.aspect.closest('label').style.display='none';
@@ -82,22 +87,49 @@ export function openSmsImageCreator(host,thread,api,circle=false) {
     }
     let busy=false,result=null,revision=0;
     const current=()=>getMeta()===owner&&shade.isConnected&&isPhoneAppInstalled(phoneApp);
+    if(config){
+        const row=document.createElement('label');
+        row.className='gp-circle-reference';
+        const title=document.createElement('span');
+        title.textContent=L('Ищу референс…','Looking for a reference…');
+        row.append(title);
+        status.before(row);
+        generate.disabled=true;
+        circleReferences(api.sender).then(found=>{
+            if(!current())return;
+            refs=found;
+            if(!config.profile.naistera&&!useAssetReferences(config))refs=refs.slice(0,1);
+            if(!refs.length){
+                title.textContent=L('Нет референса или аватарки','No reference or avatar found');
+                return;
+            }
+            row.prepend(useRef);
+            const firstFrame=!config.profile.naistera&&!useAssetReferences(config);
+            title.textContent=(firstFrame?L('Первый кадр · ','First frame · '):L('Референс · ','Reference · '))+(api.sender||getUserName());
+            for(const ref of refs){
+                const img=document.createElement('img');
+                img.src=ref.image;img.alt='';
+                row.append(img);
+            }
+        }).catch(()=>{title.textContent=L('Не удалось загрузить референс','Could not load reference');})
+          .finally(()=>{if(current())generate.disabled=false;});
+    }
     shade.cleanup=()=>{revision++;cancelImageGen(key);};
     cancel.onclick=()=>{revision++;cancelImageGen(key);status.textContent=L('Останавливаю…','Stopping…');};
     form.onsubmit=async event=>{
-        event.preventDefault();if(busy||!current())return;
+        event.preventDefault();if(busy||generate.disabled||!current())return;
         const description=form.elements.description.value.trim();if(!description)return;
         const request=++revision,active=()=>current()&&request===revision;
         if(circle&&!config)return;
-        busy=true;generate.disabled=true;attach.disabled=true;cancel.hidden=false;form.elements.description.disabled=true;form.elements.aspect.disabled=true;status.textContent=circle?L('Создаю видео…','Generating video…'):L('Готовлю изображение…','Preparing image…');
+        busy=true;useRef.disabled=true;generate.disabled=true;attach.disabled=true;cancel.hidden=false;form.elements.description.disabled=true;form.elements.aspect.disabled=true;status.textContent=circle?L('Создаю видео…','Generating video…'):L('Готовлю изображение…','Preparing image…');
         try{
             if(!circle&&!await isImageGenAvailable())throw new Error(L('Настрой подключение для картинок в настройках телефона.','Configure the image connection in phone settings.'));
             if(!active())return;
-            const image=circle?await generateCircle(description,key):await generatePostImage({ak:'user',author:getUserName(),kind:'ig',imgDesc:description,aspect:form.elements.aspect.value},text=>{if(active())status.textContent=text;},key,{phoneApp,regeneratePrompt:true,descriptionOnly:true});
+            const image=circle?await generateCircle(description,key,useRef.checked?refs:[]):await generatePostImage({ak:'user',author:getUserName(),kind:'ig',imgDesc:description,aspect:form.elements.aspect.value},text=>{if(active())status.textContent=text;},key,{phoneApp,regeneratePrompt:true,descriptionOnly:true});
             if(!active())return;
             result={image,description,...(circle?{mediaKind:"circle"}:{})};const preview=shade.querySelector('[data-photo-preview]');preview.innerHTML=circle?circleHtml(image):'<img src="'+esc(image)+'" alt="'+esc(description)+'">';preview.hidden=false;attach.hidden=false;generate.textContent=L('Другой вариант','Another version');status.textContent=circle?L('Кружок готов','Video ready'):L('Фото готово. Нажми «Прикрепить», чтобы добавить его к сообщению.','Photo ready. Attach it to your message.');
         }catch(error){if(current())status.textContent=error.name==='ImageGenCancelled'||error.name==='AbortError'?L('Генерация остановлена.','Generation stopped.'):String(error.message||error);}
-        finally{busy=false;if(shade.isConnected){generate.disabled=false;attach.disabled=false;cancel.hidden=true;form.elements.description.disabled=false;form.elements.aspect.disabled=false;if(request!==revision)status.textContent=L('Генерация остановлена.','Generation stopped.');}}
+        finally{busy=false;useRef.disabled=false;if(shade.isConnected){generate.disabled=false;attach.disabled=false;cancel.hidden=true;form.elements.description.disabled=false;form.elements.aspect.disabled=false;if(request!==revision)status.textContent=L('Генерация остановлена.','Generation stopped.');}}
     };
     attach.onclick=()=>{if(!current()||busy||!result)return;if(api.save){closePhoneSheet(shade);void api.save(result);return;}setSmsAttachment(thread.key,result);closePhoneSheet(shade);api.attached();};
 }

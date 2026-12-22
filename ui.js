@@ -2479,7 +2479,7 @@ function renderThread(screen) {
         if (_mmsGenBusy.has(genKey)) return;
         if (m.mediaKind==='circle'){
             const owner=getMeta();
-            openSmsImageCreator(screen,t,{prompt:m.photoDesc,save:async({image,description})=>{
+            openSmsImageCreator(screen,t,{sender:m.dir==='in'?(m.from||t.originalName||t.name):null,prompt:m.photoDesc,save:async({image,description})=>{
                 if(getMeta()!==owner)return;
                 const saved=await rewriteSmsTag(m,t,j=>{j.img=image;j.photo=description;});
                 if(!saved)toast('Сообщение не найдено');
