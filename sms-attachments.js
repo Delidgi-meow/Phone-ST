@@ -103,7 +103,7 @@ export function openSmsImageCreator(host,thread,api,circle=false) {
                 return;
             }
             row.prepend(useRef);
-            if(config.refHint)status.textContent=config.refHint;
+            if(config.refHint)status.textContent+=' · '+config.refHint;
             title.textContent=L('Референс · ','Reference · ')+(api.sender||getUserName());
             for(const ref of refs){
                 const img=document.createElement('img');

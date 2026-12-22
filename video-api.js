@@ -58,28 +58,33 @@ function parseModel(item,dedicated){
     const operations=item.closerouter?.operations;
     // Some catalogs group modes under generate or under individual routes.
     const references=[];
-    const isReference=value=>typeof value==='string'&&/^(references?|reference[-_]to[-_]video|reference_2_video)$/i.test(value);
+    const isReference=value=>typeof value==='string'&&/^(references?|input_references|references?[-_]to[-_]video|reference_2_video)$/i.test(value);
     function collectModes(value,parent={}){
         if(Array.isArray(value)){for(const entry of value)collectModes(entry,parent);return;}
         if(isReference(value)){references.push(parent);return;}
-        if(!value||typeof value!=='object')return;
+        if(!value||typeof value!=='object'||value.enabled===false||value.supported===false)return;
         const mode={...parent,...value};
         if([value.name,value.mode,value.type,value.operation,value.id].some(isReference))references.push(mode);
         for(const [key,child] of Object.entries(value)){
-            if(isReference(key)&&child){
+            if(isReference(key)&&child&&child.enabled!==false&&child.supported!==false){
                 for(const entry of Array.isArray(child)?child:[child])references.push({...mode,...entry});
-            }else if(['modes','operations','routes','options','generate','generationType','selectors','rates','supported_modes'].includes(key)){
+            }else if(['modes','operations','routes','options','generate','generationType','selectors','rates','supported_modes','providers','variants','parameters','supported_parameters','inputs'].includes(key)){
                 collectModes(child,mode);
             }
         }
     }
     collectModes(operations);
+    if(item.closerouter){
+        collectModes(item.closerouter.routes);
+        collectModes(item.closerouter.providers);
+    }
     const limits=references.map(op=>({
         min:Number(op.min_images)||1,max:Number(op.max_images)||10,
         durations:[op.durations,op.supported_durations,op.duration?.values,op.duration].find(Array.isArray)?.map(Number)||[]
     }));
     // Frame roles describe frame_images, not the separate input_references API.
-    const acceptsImages=item.input_modalities?.some?.(m=>(m.type||m)==='image');
+    const inputs=item.input_modalities??item.architecture?.input_modalities??item.inputModalities;
+    const acceptsImages=inputs?.some?.(m=>/^image(s|_url)?$/i.test(m?.type||m));
     const explicit=item.supports_references??item.references;
     const refs=references.length?true:explicit??
         (acceptsImages===false||operations&&acceptsImages!==true?false:undefined);
