@@ -1,50 +1,119 @@
 import { lang } from './i18n.js';
-
 const L=(ru,en)=>lang()==='en'?en:ru;
-const veo=['veo-3.1-fast-generate-preview','veo-3.1-generate-preview','veo-3.1-fast-generate-001','veo-3.1-generate-001'];
+const google=['veo-3.1-fast-generate-preview','gemini-omni-1.2-flash','veo-3.1-generate-preview','veo-3.1-fast-generate-001','veo-3.1-generate-001'];
 const naistera=['nano-banana-2','nano-banana-2-lite','grok','grok-pro'];
-
+const router=['google/gemini-omni-1.2-flash','google/veo-3.1','x-ai/grok-imagine-video'];
+const sora=['sora-2','sora-2-pro'];
+const grok=['grok-imagine-video','grok-imagine-video-1.5','grok-imagine-video-1.5-lite'];
+const profileKey=p=>JSON.stringify([p.api,p.host,p.id]);
+function inferProtocol(p,id,info){
+    if(p.naistera)return 'naistera';
+    if(p.api==='openrouter'||p.host==='openrouter.ai'||info?.router)return 'router';
+    if(/gemini-omni/i.test(id))return 'omni';
+    if(/(^|\/)veo-/i.test(id))return 'veo';
+    if(/grok-imagine-video/i.test(id))return 'grok';
+    if(/sora/i.test(id)||p.host==='api.openai.com')return 'openai';
+    return 'router';
+}
 export function videoConfig(settings,profiles){
     const profile=settings.videoProfileId==null?profiles[0]:profiles.find(p=>p.id===settings.videoProfileId);
     if(!profile)return null;
-    const models=profile.naistera?naistera:veo;
-    const saved=settings.videoModel;
-    const model=(models.includes(saved)||saved===profile.defaultModel?saved:'')||profile.defaultModel||models[0];
-    const seconds=profile.naistera?null:[4,6,8].includes(settings.videoSeconds)?settings.videoSeconds:4;
-    return {profile,models,model,seconds};
+    const catalog=settings.videoCatalogs?.[profileKey(profile)]||[];
+    const fallback=profile.naistera?naistera:profile.api==='openrouter'?router:
+        ['api.x.ai','api.grok.com'].includes(profile.host)?grok:profile.api==='gemini'?google:sora;
+    const models=catalog.length?catalog.map(row=>row.id):fallback;
+    const model=settings.videoModel||(models.includes(profile.defaultModel)?profile.defaultModel:'')||models[0];
+    const info=catalog.find(row=>row.id===model);
+    const protocol=profile.naistera?'naistera':settings.videoProtocol||inferProtocol(profile,model,info);
+    const durations=profile.naistera?[]:info?.durations?.length?info.durations:
+        protocol==='veo'?[4,6,8]:protocol==='openai'?[4,8,12]:Array.from({length:13},(_,i)=>i+3);
+    const seconds=durations.includes(settings.videoSeconds)?settings.videoSeconds:durations[0]??null;
+    const canReference=info?.refs!==false&&protocol!=='openai'&&
+        (protocol!=='veo'||(seconds===8&&model.split('/').at(-1)==='veo-3.1-generate-preview'));
+    const refHint=canReference?'':protocol==='veo'?L('Для референса выбери Veo 3.1 Generate Preview на 8 с или Gemini Omni.','For references choose Veo 3.1 Generate Preview at 8 s or Gemini Omni.'):
+        L('Этот режим работает без фото. Первый кадр не задаётся.','This mode is text-only. No first frame will be set.');
+    return {profile,models,model,seconds,durations,protocol,info,canReference,refHint};
 }
 
-export function bindVideoSettings(panel,settings,profiles,save){
+export function bindVideoSettings(panel,settings,profiles,save,load){
     const group=panel.querySelector('[data-video-settings]');
-    const profile=group.querySelector('#gp-video-profile');
-    const model=group.querySelector('#gp-video-model');
-    const seconds=group.querySelector('#gp-video-seconds');
-    const hint=group.querySelector('small[data-video-hint]');
+    const field=id=>group.querySelector('#gp-video-'+id);
+    const profile=field('profile'),model=field('model'),seconds=field('seconds'),protocol=field('protocol');
+    const button=field('refresh'),custom=field('custom'),hint=group.querySelector('small[data-video-hint]');
+    let active;
     function refresh(){
         const options=profiles(),config=videoConfig(settings,options);
         profile.replaceChildren(...options.map(p=>new Option(p.label,p.id)));
         if(!config)profile.add(new Option(L('Выбери профиль','Choose a profile'),'missing'),0);
         profile.value=config?.profile.id??'missing';
         profile.disabled=!options.length;
-        model.disabled=!config;
+        model.disabled=!config||!!active;
+        button.disabled=!config||!!active;
         model.replaceChildren(...(config?[...new Set([...config.models,config.model])]:[]).map(id=>new Option(id,id)));
         if(config)model.value=config.model;
+        model.add(new Option(L('Другой ID…','Custom ID…'),'__custom'));
+        custom.hidden=true;
+        custom.value=config?.model||'';
+        protocol.closest('label').hidden=!config||config.profile.naistera;
+        protocol.value=settings.videoProtocol||'';
         seconds.disabled=!config?.seconds;
-        seconds.replaceChildren(...(config?.seconds?[4,6,8].map(n=>new Option(n+L(' сек',' s'),String(n))):[new Option(L('Авто','Auto'),'')]));
+        seconds.replaceChildren(...(config?.seconds?config.durations.map(n=>new Option(n+L(' сек',' s'),String(n))):[new Option(L('Авто','Auto'),'')]));
         seconds.value=String(config?.seconds??'');
-        hint.textContent=!config?L('Нужен профиль Gemini или Naistera в картинко-расширении.','Choose a Gemini or Naistera image profile.'):
-            config.profile.naistera?L('Длительность задаёт Naistera.','Naistera sets the duration.'):
-            L('Доступность моделей Veo зависит от профиля.','Veo availability depends on your profile.');
+        hint.textContent=!config?L('Выбери профиль картинко-расширения.','Choose an image profile.'):
+            config.refHint||(config.profile.naistera?L('Длительность задаёт Naistera.','Naistera sets the duration.'):
+            L('Обнови список кнопкой ↻. Поддержка зависит от профиля.','Use ↻ to fetch models. Availability depends on your profile.'));
+    }
+    function reset(){
+        active?.abort();active=null;
+        settings.videoModel='';settings.videoProtocol='';
+        save();refresh();
     }
     profile.onchange=()=>{
         if(profile.value==='missing')return;
         settings.videoProfileId=profile.value;
-        settings.videoModel='';
-        save();refresh();
+        reset();
     };
-    model.onchange=()=>{settings.videoProfileId=profile.value;settings.videoModel=model.value;save();};
-    seconds.onchange=()=>{settings.videoProfileId=profile.value;settings.videoSeconds=Number(seconds.value);save();};
-    group.ontoggle=()=>{if(group.open)refresh();};
+    function choose(id){
+        if(id){settings.videoProfileId=profile.value;settings.videoModel=id;settings.videoProtocol='';save();}
+        refresh();
+    }
+    model.onchange=()=>{
+        if(model.value!=='__custom')return choose(model.value);
+        custom.hidden=false;custom.focus();custom.select();
+    };
+    custom.onchange=()=>choose(custom.value.trim());
+    protocol.onchange=()=>{settings.videoProfileId=profile.value;settings.videoProtocol=protocol.value;save();refresh();};
+    seconds.onchange=()=>{settings.videoProfileId=profile.value;settings.videoSeconds=Number(seconds.value);save();refresh();};
+    button.onclick=async()=>{
+        const config=videoConfig(settings,profiles());
+        if(active||!config)return;
+        const controller=new AbortController(),key=profileKey(config.profile);
+        active=controller;button.disabled=true;
+        model.disabled=true;
+        const timer=setTimeout(()=>controller.abort(),20000);
+        hint.textContent=L('Загружаю видеомодели…','Loading video models…');
+        try{
+            const rows=await load(config.profile.id,controller.signal);
+            controller.signal.throwIfAborted();
+            if(!rows.length)throw Error(L('Нет видеомоделей','No video models'));
+            if(active!==controller||profileKey(videoConfig(settings,profiles()).profile)!==key)return;
+            settings.videoCatalogs||={};
+            settings.videoCatalogs[key]=rows;
+            settings.videoProfileId=config.profile.id;
+            if(!settings.videoModel||!rows.some(r=>r.id===settings.videoModel)){
+                settings.videoModel=rows.some(r=>r.id===config.model)?config.model:rows[0].id;
+                settings.videoProtocol='';
+            }
+            save();refresh();
+            hint.textContent=L('Загружено моделей — ','Models loaded — ')+rows.length+'. '+videoConfig(settings,profiles()).refHint;
+        }catch(error){
+            if(active===controller)hint.textContent=error.name==='AbortError'?L('Время ожидания истекло','Timed out'):error.message;
+        }finally{
+            clearTimeout(timer);
+            if(active===controller){active=null;button.disabled=false;model.disabled=false;}
+        }
+    };
+    group.ontoggle=()=>{if(group.open&&!active)refresh();};
     refresh();
-    return refresh;
+    return reset;
 }

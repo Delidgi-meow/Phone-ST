@@ -1,4 +1,3 @@
-import { useAssetReferences } from './circle-video.js';
 import { enqueueSms } from './sms-batch.js';
 import { uploadPhoneMedia, isVideoMedia, isGifMedia, circleHtml, bindCircles } from './phone-media.js';
 import { getMeta, isPhoneAppInstalled, phoneAppForThread } from './state.js';
@@ -98,14 +97,13 @@ export function openSmsImageCreator(host,thread,api,circle=false) {
         circleReferences(api.sender).then(found=>{
             if(!current())return;
             refs=found;
-            if(!config.profile.naistera&&!useAssetReferences(config))refs=refs.slice(0,1);
+            if(!config.canReference){refs=[];useRef.checked=false;title.textContent=config.refHint;generate.textContent=L('Создать без референса','Generate without reference');return;}
             if(!refs.length){
                 title.textContent=L('Нет референса или аватарки','No reference or avatar found');
                 return;
             }
             row.prepend(useRef);
-            const firstFrame=!config.profile.naistera&&!useAssetReferences(config);
-            title.textContent=(firstFrame?L('Первый кадр · ','First frame · '):L('Референс · ','Reference · '))+(api.sender||getUserName());
+            title.textContent=L('Референс · ','Reference · ')+(api.sender||getUserName());
             for(const ref of refs){
                 const img=document.createElement('img');
                 img.src=ref.image;img.alt='';

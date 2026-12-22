@@ -8,7 +8,7 @@ import { getSettings, getMeta, GP_VERSION, invalidateChatCache, factoryReset, wi
 import { updatePhoneInjection } from './prompts.js';
 import { isBatchSms, initUI, checkNewIncoming, resetIncomingCounters, updateFabBadge, requestPhoneRefresh as render, isPhoneOpen, closePhone, applySkin, applyWallpaper, applyChatHiding, toast, notifyBankReminders, notifyDeliveries, deliverScamSms } from './ui.js';
 import { bindVideoSettings } from './video-settings.js';
-import { circleProfiles, harvestSocialTags, setUserHandle, getUserHandle, listIigProfiles, listIigStyles, listImageBuckets, currentExtModel, stripFakeJournal } from './social.js';
+import { fetchVideoModels, circleProfiles, harvestSocialTags, setUserHandle, getUserHandle, listIigProfiles, listIigStyles, listImageBuckets, currentExtModel, stripFakeJournal } from './social.js';
 import { harvestBankTags } from './bank.js';
 import { harvestPlanTags } from './plans.js';
 import { harvestPhoneCalls, getCalls, endPhoneCall } from './calls.js';
@@ -107,7 +107,8 @@ function setupSettingsPanel() {
             <summary><i class="fa-solid fa-video"></i><span><b>Генерация видео</b><small>Кружочки в переписке</small></span><i class="fa-solid fa-chevron-down gp-settings-chevron"></i></summary>
             <div class="gp-settings-group-body gp-settings-grid">
                 <label class="gp-settings-field gp-settings-wide"><span>Профиль для видео</span><select id="gp-video-profile" class="text_pole"></select></label>
-                <label class="gp-settings-field gp-settings-wide"><span>Модель видео</span><select id="gp-video-model" class="text_pole"></select></label>
+                <label class="gp-settings-field gp-settings-wide"><span>Модель видео</span><span class="gp-settings-control-row"><select id="gp-video-model" class="text_pole"></select><button type="button" class="menu_button gp-settings-icon-button" id="gp-video-refresh" aria-label="Загрузить список видеомоделей" title="Загрузить список видеомоделей"><i class="fa-solid fa-rotate"></i></button></span><input id="gp-video-custom" class="text_pole" maxlength="180" aria-label="ID модели" hidden></label>
+                <label class="gp-settings-field gp-settings-wide"><span>API видео</span><select id="gp-video-protocol" class="text_pole"><option value="">Авто</option><option value="omni">Gemini Omni · Interactions</option><option value="veo">Google Veo</option><option value="router">OpenRouter · /videos</option><option value="openai">OpenAI · /videos</option><option value="grok">Grok · /videos/generations</option></select></label>
                 <label class="gp-settings-field gp-settings-wide"><span>Длительность видео</span><select id="gp-video-seconds" class="text_pole"></select><small data-video-hint></small></label>
             </div>
         </details>
@@ -136,7 +137,7 @@ function setupSettingsPanel() {
     </div>
 </div>`;
     const holder=document.createElement('div');holder.innerHTML=html;
-    const refreshVideo=bindVideoSettings(holder.firstElementChild,s,circleProfiles,saveSettingsDebounced);
+    const refreshVideo=bindVideoSettings(holder.firstElementChild,s,circleProfiles,saveSettingsDebounced,fetchVideoModels);
     registerPhoneSettings(holder.firstElementChild);
     // Значения назначаются как свойства DOM, не интерполируются в HTML:
     // кавычки и </textarea> в пользовательских промптах/CSS безопасны.

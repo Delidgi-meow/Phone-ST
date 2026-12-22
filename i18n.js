@@ -164,6 +164,8 @@ const DICT = {
     'Генерация видео': 'Video generation',
     'Кружочки в переписке': 'Video circles in chats',
     'Профиль для видео': 'Video profile',
+    'API видео': 'Video API',
+    'Загрузить список видеомоделей': 'Fetch video models',
     'Модель видео': 'Video model',
     'Длительность видео': 'Video duration',
     'Анонимные вопросы в сторис': 'Anonymous questions in stories',

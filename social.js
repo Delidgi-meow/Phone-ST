@@ -3,6 +3,7 @@ import { prepareStickerImageSettings } from './sticker-image-settings.js';
 import { applyBotSmsReactions } from './sms-bot-reactions.js';
 import { SMS_REACTIONS } from './sms-reactions.js';
 import { stampPhoneText } from './phone-clock.js';
+import { videoCatalog, looksLikeVideo } from './video-api.js';
 import { videoConfig } from './video-settings.js';
 import { makeCircle } from './circle-video.js';
 import { originalVideoUrl, phoneMediaVisionData, phoneMediaVisionBatch, isVideoMedia, isGifMedia } from './phone-media.js';
@@ -3092,15 +3093,36 @@ export async function generateChatAttachment(descriptor,{speaker=getUserName(),p
 }
 
 export function circleProfiles(){
-    const settings=imgBucket(),selected=getSettings().imageGenProfileId;
-    return [settings,...(settings?.connectionProfiles||[])].filter(p=>p&&(
-        ['gemini','naistera'].includes(p.apiType)||p.apiType==='openai'&&/gemini|veo-/i.test(p.model)
-    )).map(p=>({
-        id:p===settings?'':p.id,
-        naistera:p.apiType==='naistera',
-        defaultModel:p.apiType==='naistera'?p.naisteraModel:(/^(?:[\w.-]+\/)?veo-/.test(p.model)?p.model:''),
-        label:(p.apiType==='naistera'?'Naistera':'Gemini / Veo')+(p===settings?'':' · '+(p.name||p.id))
-    })).sort((a,b)=>Number(b.id===selected)-Number(a.id===selected)||Number(b.label.startsWith('Gemini'))-Number(a.label.startsWith('Gemini')));
+    const settings=imgBucket();
+    const label={gemini:'Gemini',openrouter:'OpenRouter',openai:'OpenAI',naistera:'Naistera'};
+    return [settings,...(settings?.connectionProfiles||[])].filter(p=>p&&p.apiType&&p.apiType!=='novelai'&&(label[p.apiType]||p.endpoint)).map(p=>({
+        id:p===settings?'':p.id,naistera:p.apiType==='naistera',
+        api:p.apiType,host:(()=>{try{return new URL(p.endpoint).hostname;}catch{return '';}})(),
+        defaultModel:p.apiType==='naistera'?p.naisteraModel:(looksLikeVideo(p.model)?p.model:''),
+        label:(label[p.apiType]||p.apiType)+(p===settings?'':' · '+(p.name||p.id))
+    })).sort((a,b)=>Number(b.api==='gemini')-Number(a.api==='gemini'));
+}
+
+async function videoConnection(profileId){
+    const mod=await loadImageExt();
+    const settings={...(imgBucket()||mod?.settings?.getSettings?.())};
+    const profile=_imgProfile(profileId);
+    if(profileId&&!profile)throw new Error('Профиль больше недоступен');
+    if(profile)Object.assign(settings,profile,{apiKey:profile.apiKey||'',endpoint:profile.endpoint||'',rawEndpoint:!!profile.rawEndpoint});
+    settings.endpoint=mod?.settings?.getEffectiveEndpoint?.(settings)||settings.endpoint||
+        ({openrouter:'https://openrouter.ai/api/v1',gemini:'https://generativelanguage.googleapis.com',openai:'https://api.openai.com'})[settings.apiType];
+    return {mod,settings};
+}
+
+export async function fetchVideoModels(profileId,signal){
+    const {mod,settings}=await videoConnection(profileId);
+    signal.throwIfAborted();
+    if(settings.apiType!=='naistera')return videoCatalog(settings,signal);
+    if(!mod?.folder||mod.builtin)throw Error('Naistera: provider unavailable');
+    const {resolveActiveProvider}=await import('/scripts/extensions/third-party/'+mod.folder+'/src/providers.js');
+    const provider=resolveActiveProvider(settings);
+    const ids=await provider.fetchModels(settings);
+    return ids.filter(id=>mod.settings?.shouldUseNaisteraVideoTest?.(id)||looksLikeVideo(id)).map(id=>({id,refs:provider.modelCatalog?.get(id)?.references}));
 }
 
 export function currentVideoConfig(){return videoConfig(getSettings(),circleProfiles());}
@@ -3149,11 +3171,7 @@ export async function generateCircle(description,key,refs=[]){
     _imgAborts.set(key,ctl);
     phoneImageControllers.add(ctl);
     try{
-        const mod=await loadImageExt();
-        const settings={...(imgBucket()||mod?.settings?.getSettings?.())};
-        const profile=_imgProfile(profileId);
-        if(profileId&&!profile)throw new Error('Профиль больше недоступен');
-        if(profile)Object.assign(settings,profile,{apiKey:profile.apiKey||'',endpoint:profile.endpoint||''});
+        const {mod,settings}=await videoConnection(profileId);
         ctl.signal.throwIfAborted();
         if(getMeta()!==owner)throw new ImageGenCancelled();
         const src=await makeCircle(mod,settings,description,ctl.signal,config,refs);

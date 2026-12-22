@@ -1,0 +1,137 @@
+import { lang } from './i18n.js';
+const L=(ru,en)=>lang()==='en'?en:ru;
+const videoId=/(?:^|[/:_.-])(?:veo|sora|kling|wan|seedance|hailuo|runway|luma|pika|vidu|cogvideo|hunyuanvideo|jimeng|ltx|pixverse|video|t2v|i2v|r2v|grok-imagine-video|gemini-omni|dream-machine|minimax-video)(?:[0-9./:_-]|$)/i;
+export const looksLikeVideo=id=>videoId.test(id||'');
+
+export function videoClient(settings,signal){
+    const endpoint=settings.endpoint;
+    if(!endpoint||settings.rawEndpoint)throw Error(L('Укажи базовый адрес API в профиле.','Set an API base URL in the profile.'));
+    const base=new URL(endpoint);
+    const native=base.hostname==='generativelanguage.googleapis.com';
+    if(base.protocol!=='https:'&&!['localhost','127.0.0.1','[::1]'].includes(base.hostname))throw Error('HTTPS required');
+    const prefix=base.origin+base.pathname.replace(/\/$/,'').replace(/\/v1(beta)?$/,'');
+    const google=prefix+(/(^|\.)rout\.my$/.test(base.hostname)&&!prefix.endsWith('/compatible')?'/compatible':'')+'/v1beta/';
+    const v1=prefix+'/v1/';
+    async function request(url,body){
+        const target=new URL(url,base);
+        const local=target.origin===base.origin;
+        if(!local&&(body||target.protocol!=='https:'))throw Error('Invalid video URL');
+        const headers={};
+        if(local&&settings.apiKey){
+            if(native)headers['x-goog-api-key']=settings.apiKey;
+            else headers.Authorization='Bearer '+settings.apiKey;
+        }
+        const json=body&&!(body instanceof FormData);
+        if(json)headers['Content-Type']='application/json';
+        const response=await fetch(target.href,{signal,credentials:'omit',redirect:local&&native?'error':'follow',headers,
+            ...(body?{method:'POST',body:json?JSON.stringify(body):body}:{})});
+        if(!response.ok)throw Error('Video HTTP '+response.status+L('. Проверь API, модель и допустимые параметры профиля.','. Check the API, model and profile parameters.'));
+        return response;
+    }
+    return {request,google,v1,native};
+}
+
+function parseModel(item,dedicated){
+    const id=String(typeof item==='string'?item:item?.id||item?.name||'').replace(/^models\//,'');
+    if(!id||item.deprecated||item.visible===false||item.upscale_factor||item.required_input_modalities?.some?.(v=>v==='video'||v==='audio'))return;
+    const output=item.output_modalities||item.architecture?.output_modalities||item.outputModalities||[];
+    const video=Array.isArray(output)&&output.find(m=>(m.type||m)==='video');
+    if(!dedicated&&!video&&!/video/i.test(item.type||item.task||'')&&!looksLikeVideo(id))return;
+    const times=item.supported_durations||video?.supported_parameters?.duration?.values||[];
+    // Frame roles describe frame_images, not the separate input_references API.
+    const acceptsImages=item.input_modalities?.some?.(m=>(m.type||m)==='image');
+    const refs=item.references??item.supports_references??(acceptsImages===false?false:undefined);
+    return {id,durations:Array.isArray(times)?times.map(Number).filter(n=>Number.isInteger(n)&&n>0&&n<=600):[],
+        ...(typeof refs==='boolean'?{refs}:{}),router:dedicated,aspects:item.supported_aspect_ratios||[]};
+}
+
+export async function videoCatalog(settings,signal){
+    const {google,v1,native}=videoClient(settings,signal);
+    const routes=native?[google+'models']:settings.apiType==='openrouter'?[v1+'videos/models']:
+        [v1+'videos/models',v1+'models',...(settings.apiType==='gemini'?[google+'models']:[])];
+    const lists=await Promise.allSettled(routes.map(async route=>{
+        const items=[],seen=new Set();
+        let url=route;
+        while(url&&!seen.has(url)&&seen.size<100){
+            seen.add(url);
+            const routeSignal=AbortSignal.any([signal,AbortSignal.timeout(12000)]);
+            const data=await (await videoClient(settings,routeSignal).request(url)).json();
+            const rows=Array.isArray(data)?data:data.data||data.models;
+            if(!Array.isArray(rows))throw Error('Unknown model catalog');
+            for(const row of rows){
+                const model=parseModel(row,route.endsWith('/videos/models'));
+                if(model)items.push(model);
+            }
+            url=data.nextPageToken?route+'?pageToken='+encodeURIComponent(data.nextPageToken):
+                data.has_more&&rows.length?route+'?after='+encodeURIComponent(rows.at(-1).id):null;
+        }
+        return items;
+    }));
+    signal.throwIfAborted();
+    const result=new Map();
+    for(const list of lists)for(const item of list.value||[])if(!result.has(item.id))result.set(item.id,item);
+    if(!result.size)throw Error(L('Каталог недоступен или не содержит видеомоделей. Можно ввести ID вручную.','Video catalog unavailable or empty. Enter a model ID manually.'));
+    return [...result.values()];
+}
+
+export function pause(signal){
+    return new Promise((resolve,reject)=>{
+        signal.throwIfAborted();
+        const abort=()=>{clearTimeout(timer);reject(signal.reason);};
+        const timer=setTimeout(()=>{signal.removeEventListener('abort',abort);resolve();},5000);
+        signal.addEventListener('abort',abort,{once:true});
+    });
+}
+export async function mp4(response){
+    const blob=await response.blob();
+    if(blob.size>50*1024*1024||!blob.size||!/^video\/mp4|^application\/octet-stream/.test(blob.type))throw Error(L('Ожидался MP4 до 50 МБ.','Expected an MP4 up to 50 MB.'));
+    return new Promise((resolve,reject)=>{
+        const reader=new FileReader();
+        reader.onload=()=>resolve(reader.result.split(',')[1]);
+        reader.onerror=()=>reject(reader.error);
+        reader.readAsDataURL(blob);
+    });
+}
+
+export async function generateOtherVideo(client,prompt,signal,config,refs){
+    const {request,v1,google}=client;
+    const {model,seconds,protocol,info}=config;
+    const aspect=info?.aspects?.length&&!info.aspects.includes('9:16')?info.aspects[0]:'9:16';
+    if(protocol==='omni'){
+        const body={model,input:[...refs.map(r=>({type:'image',mime_type:'image/jpeg',data:r.image.split(',')[1]})),{type:'text',text:prompt}],
+            response_format:{type:'video',duration:seconds+'s',aspect_ratio:aspect}};
+        const result=await (await request(google+'interactions',body)).json();
+        const output=result.steps?.filter(s=>s.type==='model_output').flatMap(s=>s.content||[]).find(c=>c.type==='video')||result.output_video;
+        if(!output?.data)throw Error(L('Omni не вернул видео. Проверь поддержку Interactions API.','No video returned. Check Interactions API support.'));
+        return output.data;
+    }
+    const sora=protocol==='openai',grok=protocol==='grok';
+    let body;
+    if(sora){
+        body=new FormData();
+        for(const [key,value] of Object.entries({model,prompt,seconds,size:'720x1280'}))body.append(key,String(value));
+    }else{
+        body={model,prompt,duration:seconds,aspect_ratio:aspect};
+        if(refs.length){
+            if(grok)body.reference_images=refs.map(ref=>({url:ref.image}));
+            else body.input_references=refs.map(ref=>({type:'image_url',image_url:{url:ref.image}}));
+        }
+    }
+    const start=await request(v1+(grok?'videos/generations':'videos'),body);
+    if(start.headers.get('content-type')?.startsWith('video/'))return mp4(start);
+    let job=await start.json();
+    const id=job.id||job.request_id||job.task_id;
+    const poll=job.polling_url|| (id&&v1+'videos/'+encodeURIComponent(id));
+    for(let i=0;i<100;i++){
+        if(['failed','error','cancelled','canceled','expired','rejected'].includes(job.status))throw Error('Video: '+job.status);
+        const data=job.b64_json||job.data?.[0]?.b64_json;
+        if(data)return data;
+        const src=job.unsigned_urls?.[0]||job.video?.url||job.data?.[0]?.url||job.output?.url||job.url;
+        if(src)return mp4(await request(src));
+        if(['completed','succeeded','done'].includes(job.status)&&id)return mp4(await request(v1+'videos/'+encodeURIComponent(id)+'/content'));
+        if(!poll)throw Error(L('API не вернул видео или номер задачи.','API returned no video or job ID.'));
+        await pause(signal);
+        job=await (await request(poll)).json();
+    }
+    throw Error(L('Время ожидания видео истекло.','Video generation timed out.'));
+}

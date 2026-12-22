@@ -6162,3 +6162,5 @@ body.gp-native-shell #gp-phone#gp-phone>.gp-statusbar{padding-top:22px!important
 #gp-phone .gp-sms-photo-form label.gp-circle-reference{display:flex;flex-direction:row;align-items:center;gap:7px;flex-wrap:wrap;margin:10px 0;color:var(--gp-text);font:inherit}
 #gp-phone .gp-circle-reference span{flex:1;overflow-wrap:anywhere}
 #gp-phone .gp-circle-reference img{width:36px;height:36px;border-radius:50%;object-fit:cover}
+
+#gp-settings-drawer [data-video-settings] [hidden]{display:none!important}
