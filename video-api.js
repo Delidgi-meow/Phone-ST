@@ -92,7 +92,7 @@ function parseModel(item,dedicated){
         ...(explicit===false?{referenceDenied:true}:{}),...(typeof refs==='boolean'?{refs}:{}),...(limits.length?{limits}:{}),router:dedicated,aspects:item.supported_aspect_ratios||params.aspect_ratio?.values||[]};
 }
 
-export async function videoCatalog(settings,signal){
+export async function videoCatalog(settings,signal,probe){
     const {google,v1,native,close}=videoClient(settings,signal);
     const routes=native?[google+'models']:(close||settings.apiType==='openrouter')?[v1+'videos/models']:
         [v1+'videos/models',v1+'models',...(settings.apiType==='gemini'?[google+'models']:[])];
@@ -118,7 +118,54 @@ export async function videoCatalog(settings,signal){
     const result=new Map();
     for(const list of lists)for(const item of list.value||[])if(!result.has(item.id))result.set(item.id,item);
     if(!result.size)throw Error(L('Каталог недоступен или не содержит видеомоделей. Можно ввести ID вручную.','Video catalog unavailable or empty. Enter a model ID manually.'));
-    return [...result.values()];
+    const rows=[...result.values()];
+    if(close&&probe)await probeRoutes(settings,rows,signal,probe);
+    return rows;
+}
+
+const videoAspect=info=>info?.aspects?.length&&!info.aspects.includes('9:16')?info.aspects[0]:'9:16';
+const validQuote=cost=>['number','string'].includes(typeof cost)&&String(cost).trim()&&Number.isFinite(Number(cost))&&Number(cost)>=0;
+
+// Use synthetic pixels only. This path must never call the submission endpoint.
+async function probeRoutes(settings,rows,signal,{seconds,progress}){
+    const canvas=document.createElement('canvas');
+    canvas.width=canvas.height=512;
+    const ctx=canvas.getContext('2d');
+    ctx.fillStyle='#eee';ctx.fillRect(0,0,512,512);
+    ctx.fillStyle='#2563eb';ctx.beginPath();ctx.arc(256,256,128,0,2*Math.PI);ctx.fill();
+    const url=canvas.toDataURL('image/jpeg',.85);
+    const deadline=AbortSignal.timeout(80000);
+    let next=0,done=0,stop=false;
+    for(const row of rows)row.probe={state:'unknown'};
+    async function worker(){
+        while(!stop&&!deadline.aborted&&next<rows.length){
+            signal.throwIfAborted();
+            const row=rows[next++];
+            const limits=row.limits||[];
+            const choices=row.durations.length?row.durations:[...new Set([seconds,8,6,4,5,...limits.flatMap(l=>l.durations)])].filter(Boolean);
+            const times=choices.filter(n=>!limits.length||limits.some(l=>!l.durations.length||l.durations.includes(n)));
+            const preferred=row.id==='google/veo-3.1'?8:seconds;
+            const duration=times.includes(preferred)?preferred:times[0]||choices[0];
+            const limit=limits.find(l=>!l.durations.length||l.durations.includes(duration));
+            const count=Math.max(1,Math.min(10,Math.ceil(limit?.min||1)));
+            const aspect=videoAspect(row);
+            const body={model:row.id,prompt:'A blue circle rotating slowly.',duration,aspect_ratio:aspect,
+                input_references:Array.from({length:count},()=>({type:'image_url',image_url:{url}}))};
+            const probe=row.probe={state:'unknown',duration,aspect,count};
+            try{
+                const client=videoClient(settings,AbortSignal.any([signal,deadline,AbortSignal.timeout(9000)]));
+                const quote=await (await client.request(client.v1+'videos/quote',body)).json();
+                if(validQuote(quote?.max_cost_usd))probe.state='ok';
+            }catch(error){
+                signal.throwIfAborted();
+                if([401,429].includes(error.status))stop=true;
+                if([400,404,422].includes(error.status)&&/not support|unsupported|doesn.t support|не поддерж|no (matching |available )?route/i.test(error.message))probe.state='rejected';
+            }
+            progress?.(++done,rows.length);
+        }
+    }
+    await Promise.all([worker(),worker(),worker()]);
+    signal.throwIfAborted();
 }
 
 export function pause(signal){
@@ -181,7 +228,7 @@ async function quoteCloseVideo(client,body,config,signal){
                 L('. Расчёт не получен. Видео не запускалось.','. No quote. Video not submitted.'));
         }
         const cost=quote?.max_cost_usd;
-        if(!['number','string'].includes(typeof cost)||!String(cost).trim()||!Number.isFinite(Number(cost))||Number(cost)<0)
+        if(!validQuote(cost))
             throw Error(L('CloseRouter не вернул лимит стоимости. Запуск отменён.','No CloseRouter cost limit. Generation cancelled.'));
         signal.throwIfAborted();
         if(candidate!==body&&!window.confirm(body.model+' · '+candidate.duration+L(' с · ',' s · ')+candidate.aspect_ratio+
@@ -194,7 +241,7 @@ async function quoteCloseVideo(client,body,config,signal){
 export async function generateOtherVideo(client,prompt,signal,config,refs){
     const {request,v1,google}=client;
     const {model,seconds,protocol,info}=config;
-    const aspect=info?.aspects?.length&&!info.aspects.includes('9:16')?info.aspects[0]:'9:16';
+    const aspect=videoAspect(info);
     if(protocol==='omni'){
         const body={model,input:[...refs.map(r=>({type:'image',mime_type:'image/jpeg',data:r.image.split(',')[1]})),{type:'text',text:prompt}],
             response_format:{type:'video',duration:seconds+'s',aspect_ratio:aspect}};

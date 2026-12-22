@@ -24,7 +24,8 @@ export function videoConfig(settings,profiles){
     const close=profile.host==='api.closerouter.dev';
     const fallback=close?['google/veo-3.1-lite','google/veo-3.1-fast','google/veo-3.1','google/gemini-omni-flash-preview',grokVideo,grokPreview]:profile.naistera?naistera:profile.api==='openrouter'?router:
         ['api.x.ai','api.grok.com'].includes(profile.host)?grok:profile.api==='gemini'?google:sora;
-    const models=catalog.length?catalog.map(row=>row.id):fallback;
+    const ordered=close?[...catalog].sort((a,b)=>Number(b.probe?.state==='ok')-Number(a.probe?.state==='ok')):catalog;
+    const models=ordered.length?ordered.map(row=>row.id):fallback;
     const model=settings.videoModel||(models.includes(profile.defaultModel)?profile.defaultModel:'')||models[0];
     const info=catalog.find(row=>row.id===model);
     const protocol=close?'router':profile.naistera?'naistera':settings.videoProtocol||inferProtocol(profile,model,info);
@@ -33,13 +34,20 @@ export function videoConfig(settings,profiles){
     const seconds=durations.includes(settings.videoSeconds)?settings.videoSeconds:durations[0]??null;
     const limits=info?.limits?.filter(row=>!row.durations.length||row.durations.includes(seconds));
     // A cached missing capability isn't an explicit denial. Quote the actual route before submitting.
-    const preview=close&&model===grokPreview&&info?.refs!==true;
+    const probe=close?info?.probe:null;
+    const verified=probe?.state==='ok';
+    const refused=probe?.state==='rejected'&&probe.duration===seconds;
+    const preview=!verified&&close&&model===grokPreview&&info?.refs!==true;
     const uncertain=close&&!preview&&!info?.referenceDenied&&info?.refs!==true&&
         (info?.refs==null||model==='google/veo-3.1'||model===grokVideo);
-    const canReference=!preview&&(!limits||limits.length>0)&&(uncertain||info?.refs!==false)&&protocol!=='openai'&&
+    const canReference=!refused&&!preview&&(!limits||limits.length>0)&&(verified||uncertain||info?.refs!==false)&&protocol!=='openai'&&
         (protocol!=='veo'||(seconds===8&&model.split('/').at(-1)==='veo-3.1-generate-preview'));
     let refHint='';
-    if(preview){
+    if(verified){
+        refHint=(probe.duration===seconds?L('Расчёт с фото прошёл · ','Photo quote accepted · '):L('Для проверенного режима выбери ','For the tested mode choose '))+probe.duration+L(' с · ',' s · ')+probe.aspect+L(' · фото × ',' · photos × ')+probe.count;
+    }else if(refused&&!preview){
+        refHint=L('Маршрут отклонил референс для этих параметров. Выбери модель с ✓.','Route rejected references for these settings. Choose a model marked ✓.');
+    }else if(preview){
         refHint=L('В описании Grok 1.5 Preview указан стартовый кадр. Для референса внешности выбери ','Grok 1.5 Preview lists a starting frame. For identity references choose ')+grokVideo+'.';
     }else if(limits&&!limits.length){
         const times=[...new Set(info.limits.flatMap(row=>row.durations))].filter(n=>durations.includes(n));
@@ -52,8 +60,17 @@ export function videoConfig(settings,profiles){
             protocol==='veo'?L('Для референса выбери Veo 3.1 Generate Preview на 8 с или Gemini Omni.','For references choose Veo 3.1 Generate Preview at 8 s or Gemini Omni.'):
             L('Этот режим работает без фото. Первый кадр не задаётся.','This mode is text-only. No first frame will be set.');
     }
-    const referenceModels=close?catalog.filter(row=>row.refs===true).map(row=>row.id):[];
-    return {profile,models,model,referenceModels,seconds,durations,protocol,info,limits,canReference,refHint};
+    const referenceModels=close?catalog.filter(row=>row.probe?row.probe.state==='ok':row.refs===true).map(row=>row.id):[];
+    const labels=new Map();
+    if(close)for(const row of catalog){
+        const result=row.probe;
+        const time=result?.duration?' · '+result.duration+L(' с',' s'):'';
+        if(result?.state==='ok')labels.set(row.id,L(' · ✓ рефы',' · ✓ refs')+time);
+        else if(result?.state==='rejected')labels.set(row.id,L(' · отказ',' · rejected')+time);
+        else if(result)labels.set(row.id,L(' · ? не проверено',' · ? unverified'));
+        else if(row.refs)labels.set(row.id,L(' · заявлены рефы',' · refs listed'));
+    }
+    return {profile,models,model,labels,referenceModels,seconds,durations,protocol,info,limits,canReference,refHint};
 }
 
 export function bindVideoSettings(panel,settings,profiles,save,load){
@@ -70,14 +87,14 @@ export function bindVideoSettings(panel,settings,profiles,save,load){
         profile.disabled=!options.length;
         model.disabled=!config||!!active;
         button.disabled=!config||!!active;
-        model.replaceChildren(...(config?[...new Set([...config.models,config.model])]:[]).map(id=>new Option(id+(config.referenceModels.includes(id)?L(" · референсы"," · references"):""),id)));
+        model.replaceChildren(...(config?[...new Set([...config.models,config.model])]:[]).map(id=>new Option(id+(config.labels.get(id)||''),id)));
         if(config)model.value=config.model;
         model.add(new Option(L('Другой ID…','Custom ID…'),'__custom'));
         custom.hidden=true;
         custom.value=config?.model||'';
         protocol.closest('label').hidden=!config||config.profile.naistera||config.profile.host==='api.closerouter.dev';
         protocol.value=settings.videoProtocol||'';
-        seconds.disabled=!config?.seconds;
+        seconds.disabled=!!active||!config?.seconds;
         seconds.replaceChildren(...(config?.seconds?config.durations.map(n=>new Option(n+L(' сек',' s'),String(n))):[new Option(L('Авто','Auto'),'')]));
         seconds.value=String(config?.seconds??'');
         hint.textContent=!config?L('Выбери профиль картинко-расширения.','Choose an image profile.'):
@@ -110,11 +127,17 @@ export function bindVideoSettings(panel,settings,profiles,save,load){
         if(active||!config)return;
         const controller=new AbortController(),key=profileKey(config.profile);
         active=controller;button.disabled=true;
-        model.disabled=true;
-        const timer=setTimeout(()=>controller.abort(),20000);
+        model.disabled=true;seconds.disabled=true;
+        const close=config.profile.host==='api.closerouter.dev';
+        const timer=setTimeout(()=>controller.abort(),close?105000:20000);
         hint.textContent=L('Загружаю видеомодели…','Loading video models…');
         try{
-            const rows=await load(config.profile.id,controller.signal);
+            const rows=await load(config.profile.id,controller.signal,close?{
+                seconds:config.seconds,
+                progress:(done,total)=>{
+                    if(active===controller)hint.textContent=L('Проверяю референсы · ','Checking references · ')+done+'/'+total;
+                }
+            }:undefined);
             controller.signal.throwIfAborted();
             if(!rows.length)throw Error(L('Нет видеомоделей','No video models'));
             if(active!==controller||profileKey(videoConfig(settings,profiles()).profile)!==key)return;
@@ -126,12 +149,14 @@ export function bindVideoSettings(panel,settings,profiles,save,load){
                 settings.videoProtocol='';
             }
             save();refresh();
-            hint.textContent=L('Загружено моделей — ','Models loaded — ')+rows.length+'. '+videoConfig(settings,profiles()).refHint;
+            const passed=rows.filter(r=>r.probe?.state==='ok').length;
+            hint.textContent=(close?L('✓ Расчёт с референсом прошёл у ','✓ Reference quotes accepted for ')+passed+'/'+rows.length:
+                L('Загружено моделей — ','Models loaded — ')+rows.length)+'. '+videoConfig(settings,profiles()).refHint;
         }catch(error){
             if(active===controller)hint.textContent=error.name==='AbortError'?L('Время ожидания истекло','Timed out'):error.message;
         }finally{
             clearTimeout(timer);
-            if(active===controller){active=null;button.disabled=false;model.disabled=false;}
+            if(active===controller){active=null;button.disabled=false;model.disabled=false;seconds.disabled=!videoConfig(settings,profiles())?.seconds;}
         }
     };
     group.ontoggle=()=>{if(group.open&&!active)refresh();};

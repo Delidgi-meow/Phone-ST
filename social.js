@@ -3114,10 +3114,10 @@ async function videoConnection(profileId){
     return {mod,settings};
 }
 
-export async function fetchVideoModels(profileId,signal){
+export async function fetchVideoModels(profileId,signal,probe){
     const {mod,settings}=await videoConnection(profileId);
     signal.throwIfAborted();
-    if(settings.apiType!=='naistera')return videoCatalog(settings,signal);
+    if(settings.apiType!=='naistera')return videoCatalog(settings,signal,probe);
     if(!mod?.folder||mod.builtin)throw Error('Naistera: provider unavailable');
     const {resolveActiveProvider}=await import('/scripts/extensions/third-party/'+mod.folder+'/src/providers.js');
     const provider=resolveActiveProvider(settings);
