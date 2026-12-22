@@ -3,6 +3,7 @@ import { prepareStickerImageSettings } from './sticker-image-settings.js';
 import { applyBotSmsReactions } from './sms-bot-reactions.js';
 import { SMS_REACTIONS } from './sms-reactions.js';
 import { stampPhoneText } from './phone-clock.js';
+import { makeCircle } from './circle-video.js';
 import { phoneMediaVisionData, phoneMediaVisionBatch } from './phone-media.js';
 import { getRpNow, realToRpDate, rpElapsedMs, phoneRecordElapsedMs } from './state.js';
 import { directConversationMedia, directReplyRoleError } from './direct-context.js';
@@ -1511,8 +1512,9 @@ OWN SMS HISTORY (chronological; this is the only private conversation available)
 If a record has accountActor, that person physically sent it using the user's account. Do not attribute their choices to the persona. The recipient knows this only if disclosed or observable.
 ${SMS_CONTINUITY}
 These app messages supplement the roleplay history above. Remember this participant's own story scenes and established relationship when answering. Forwarded messages disclose ONLY the excerpts in "shared.messages". Do not assume omitted lines, quote unshared wording, or read the source conversation. A plausible inference must remain an inference. Background story guides the author; each speaker only knows what they witnessed or were told.
-${image ? 'The current photo is ATTACHED. Describe visible contents in "photo_description" and react to what you see.' : 'No current photo is attached. Keep "photo_description" empty; do not invent its contents.'}
+${image ? 'Current media is ATTACHED. Video circles and GIFs may be represented by ordered still frames without sound. Describe visible contents in "photo_description" and react to what you see.' : 'No current photo is attached. Keep "photo_description" empty; do not invent its contents.'}
 Write 1-5 natural short messages to the latest user entry, without narration, user actions, HTML or phone tags. ${isGroup ? 'Only established listed group members may reply; "from" is the member name.' : `Every reply has "from":${JSON.stringify(contactName)}.`} If unavailable or unwilling, return "replies":[]. Voice entries are transcripts the speaker hears.
+When asked for a short video message (кружок), you may send "circle":"brief visual description of the subject, appearance, surroundings and movement" instead of photo. Do not mix with other attachments. Video frames convey no audio.
 Optional "voice":true marks a spoken transcript; "photo":"visible scene" describes an MMS the speaker actually sends. Optional "forward":{"app":"msg","messages":[{"author":"original speaker","text":"shared line"}]} may share excerpts from the replying character's own correspondence, consistent with established events. It never grants access to another phone.
 ${regenerate ? 'This replaces wording of an existing reply. Do not repeat or create financial/calendar actions.' : privateBankPrompt(isGroup ? 'the named sender of each reply (an established group member)' : contactName) + (isPhoneAppInstalled('bank') ? ' Put payments in that sender\'s reply object.' : '') + (isPhoneAppInstalled('calendar') ? ' Optional "plans" in that reply records only a newly confirmed agreement from this conversation: {"date":"DD.MM.YYYY","time":"HH:MM","text":"specific plan","who":"user|char|both"}. To explicitly cancel/complete/reschedule a plan already discussed here, use its exact text with "status":"cancelled|done|open" and date/time when known. Suggestions and time passing are not completion; never invent user actions or repeat recorded plans.' : '')}
 ${uiLangLine()}
@@ -1528,7 +1530,7 @@ Return JSON only: {"photo_description":"","replies":[{"from":"canonical sender",
             from, reaction: typeof reply.reaction==='string'?reply.reaction:'', text: String(reply.text || '').trim().slice(0, 1800), media:chatMedia(reply),
             forward: messageForward(reply.forward),
             ...(reply.voice ? { voice: true } : {}),
-            ...(reply.photo ? { photo: String(reply.photo).slice(0, 1000) } : {}),
+            ...(typeof reply.circle==="string"&&reply.circle.trim()&&!chatMedia(reply)?{mediaKind:"circle",photo:reply.circle.trim().slice(0,1000)}:reply.photo ? { photo: String(reply.photo).slice(0, 1000) } : {}),
             bank: isPhoneAppInstalled('bank') && !regenerate && Array.isArray(reply.bank) ? reply.bank.slice(0, 5) : [],
             plans: isPhoneAppInstalled('calendar') && !regenerate && Array.isArray(reply.plans) ? reply.plans.slice(0, 5) : [],
         };
@@ -3028,6 +3030,39 @@ export async function generateChatAttachment(descriptor,{speaker=getUserName(),p
     if(getMeta()!==owner)throw new ImageGenCancelled();
     const saved=sticker?saveSticker(owner,{image:img,description,caption:descriptor.caption}):null;saveMeta();
     return {img,photo:description,mediaKind:descriptor.kind,...(saved?{stickerId:saved.id,stickerCaption:saved.caption||''}:{})};
+}
+
+export function circleProfiles(){
+    const settings=imgBucket(),selected=getSettings().imageGenProfileId;
+    return [settings,...(settings?.connectionProfiles||[])].filter(p=>p&&(
+        ['gemini','naistera'].includes(p.apiType)||p.apiType==='openai'&&/gemini|veo-/i.test(p.model)
+    )).map(p=>({
+        id:p===settings?'':p.id,
+        label:(p.apiType==='naistera'?'Naistera':'Gemini / Veo')+(p===settings?'':' · '+(p.name||p.id))
+    })).sort((a,b)=>Number(b.id===selected)-Number(a.id===selected)||Number(b.label.startsWith('Gemini'))-Number(a.label.startsWith('Gemini')));
+}
+
+export async function generateCircle(description,key,profileId){
+    const owner=getMeta(),ctl=new AbortController();
+    _imgAborts.get(key)?.abort();
+    _imgAborts.set(key,ctl);
+    phoneImageControllers.add(ctl);
+    try{
+        const mod=await loadImageExt();
+        const settings={...(imgBucket()||mod?.settings?.getSettings?.())};
+        const profile=_imgProfile(profileId);
+        if(profileId&&!profile)throw new Error('Профиль больше недоступен');
+        if(profile)Object.assign(settings,profile,{apiKey:profile.apiKey||'',endpoint:profile.endpoint||''});
+        ctl.signal.throwIfAborted();
+        if(getMeta()!==owner)throw new ImageGenCancelled();
+        const src=await makeCircle(mod,settings,description,ctl.signal);
+        ctl.signal.throwIfAborted();
+        if(getMeta()!==owner)throw new ImageGenCancelled();
+        return src;
+    }finally{
+        phoneImageControllers.delete(ctl);
+        if(_imgAborts.get(key)===ctl)_imgAborts.delete(key);
+    }
 }
 
 export function generatePostImage(post, onStatus = null, cancelKey = null, options = {}) {

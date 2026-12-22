@@ -6,7 +6,7 @@ import { bindPhoneViewport } from './phone-viewport.js';
 import { stampPhoneText, phoneEventTime, phoneTimeTag } from './phone-clock.js';
 import { smsQueue, enqueueSms, takeSmsQueue } from './sms-batch.js';
 import { smsReactions, preserveSmsMedia, appleReaction } from './sms-reactions.js';
-import { uploadPhoneMedia, phoneMediaHtml, isVideoMedia } from './phone-media.js';
+import { circleHtml, bindCircles, uploadPhoneMedia, phoneMediaHtml, isVideoMedia } from './phone-media.js';
 import { chatMediaKey } from './chat-media.js';
 import { getRpNow, realToRpDate, phoneRecordElapsedMs } from './state.js';
 import { cancelPhoneImageGenerations } from './social.js';
@@ -48,7 +48,7 @@ import { pollHtml, openChannelPoll, bindChannelPolls } from './channel-polls.js'
 import { storyQuestionHtml, openStoryQuestions } from './story-questions.js';
 import { createPostingTasks, checkPostingTasks, dismissPostingTask, postingTaskBusy, postingPlatformName } from './posting-tasks.js';
 import { preparePhotoUpload, persistPhoto } from './photo-upload.js';
-import { getSmsAttachment, setSmsAttachment, openSmsAttachments } from './sms-attachments.js';
+import { getSmsAttachment, setSmsAttachment, openSmsImageCreator, openSmsAttachments } from './sms-attachments.js';
 
 import { sendMessageAsUser, saveSettingsDebounced, saveChatConditional, user_avatar } from '../../../../script.js';
 import { saveBase64AsFile } from '../../../utils.js';
@@ -406,12 +406,9 @@ export function applyChatHiding() {
     try {
         const s = getSettings();
         const enabled = s.isEnabled && s.hideSmsInChat !== false;
-        document.querySelectorAll('#chat .mes.gp-sms-hidden').forEach(el => el.classList.remove('gp-sms-hidden'));
-        if (!enabled) return;
-        const idxs = getHiddenMessageIndexes();
-        for (const i of idxs) {
-            const el = document.querySelector(`#chat .mes[mesid="${i}"]`);
-            if (el) el.classList.add('gp-sms-hidden');
+        const hidden=new Set(enabled?getHiddenMessageIndexes():[]);
+        for(const el of document.querySelectorAll('#chat .mes[mesid]')){
+            el.classList.toggle('gp-sms-hidden',hidden.has(Number(el.getAttribute('mesid'))));
         }
     } catch (e) {
         console.warn('[GlassPhone] applyChatHiding failed:', e);
@@ -2152,6 +2149,20 @@ function voiceBubbleHtml(m) {
     return `<div class="gp-voice" style="--gp-voice-dur:${dur}s"><button class="gp-voice-play" data-voiceplay aria-label="Воспроизвести">${ic('fa-play')}</button><div class="gp-voice-wave">${bars}</div><span class="gp-voice-dur">${fmtVoiceDur(dur)}</span></div>${m.text ? `<div class="gp-voice-tr">${esc(m.text)}</div>` : ''}`;
 }
 
+function pendingSmsHtml(entry,index){return `<div class="gp-bubble-wrap gp-out gp-pending-message"><div class="gp-bubble">${entry.attachment?.mediaKind==='circle'?circleHtml(entry.attachment.image):entry.attachment?.image?`<div class="gp-bubble-img${entry.attachment.mediaKind==='sticker'?' gp-chat-sticker':''}">${phoneMediaHtml(entry.attachment.image,{zoom:false})}</div>`:''}${esc(entry.text)}<button type="button" class="gp-sms-del" data-queue-remove="${index}" aria-label="Убрать из серии">×</button></div><div class="gp-bubble-time">В серии · не отправлено</div></div>`;}
+
+function appendPendingSms(key,input){
+    const msgs=document.getElementById('gp-msgs'),queue=smsQueue(key);
+    if(!msgs||!input||currentThreadKey!==key)return render();
+    msgs.querySelector('.gp-empty-thread')?.remove();
+    document.querySelector('#gp-screen .gp-sms-attach')?.remove();
+    msgs.insertAdjacentHTML('beforeend',pendingSmsHtml(queue.at(-1),queue.length-1));
+    document.getElementById('gp-voice-toggle')?.classList.remove('gp-voice-armed');
+    input.placeholder=lang()==='en'?'Another SMS or send the batch':'Ещё СМС или стрелка — отправить';
+    input.dispatchEvent(new Event('input'));
+    msgs.scrollTop=msgs.scrollHeight;
+}
+
 function renderThread(screen) {
     const t = getThread(currentThreadKey);
     if (!t) { currentScreen = 'list'; renderList(screen); return; }
@@ -2197,7 +2208,10 @@ function renderThread(screen) {
         const tm = m.time ? fmtTime(m.time) : '';
         // Фото в смс: реальное (юзер приложила) или заглушка с описанием (ММС от персонажа)
         let media = '';
-        if (m.img) {
+        const circle=m.mediaKind==='circle';
+        if(circle&&m.img){
+            media=circleHtml(m.img);
+        } else if (m.img) {
             // Переген доступен только для ММС с описанием (без описания нечего рисовать)
             const genKey = m.eventId || `${m.idx}:${m.tagStart}`;
             const busy = _mmsGenBusy.has(genKey);
@@ -2207,7 +2221,7 @@ function renderThread(screen) {
         } else if (m.photoDesc) {
             const genKey = m.eventId || `${m.idx}:${m.tagStart}`;
             const busy = _mmsGenBusy.has(genKey);
-            media = `<div class="gp-bubble-img gp-bubble-img-gen" style="${avatarStyle((m.from || t.name) + m.photoDesc)}"><span>${ic('fa-image')}</span><i data-mmsdesc="${esc(genKey)}">${esc(m.photoDesc)}</i><button class="gp-mms-gen" data-mmsgen="${mi}" title="Сгенерировать фото" ${busy ? 'disabled' : ''}>${ic(busy ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles')}</button>${busy ? stopGenBtn(genKey) : ''}</div>`;
+            media = circle ? `<div class="gp-video-circle gp-circle-prompt"><button type="button" data-mmsgen="${mi}" ${busy?'disabled':''}>${ic(busy?'fa-spinner fa-spin':'fa-video')} ${lang()==='en'?'Generate video':'Создать кружок'}</button><small>${esc(m.photoDesc)}</small>${busy?stopGenBtn(genKey):''}</div>` : `<div class="gp-bubble-img gp-bubble-img-gen" style="${avatarStyle((m.from || t.name) + m.photoDesc)}"><span>${ic('fa-image')}</span><i data-mmsdesc="${esc(genKey)}">${esc(m.photoDesc)}</i><button class="gp-mms-gen" data-mmsgen="${mi}" title="Сгенерировать фото" ${busy ? 'disabled' : ''}>${ic(busy ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles')}</button>${busy ? stopGenBtn(genKey) : ''}</div>`;
         }
         // В группе подписываем отправителя входящих — КАЖДОМУ свой цвет
         // (тот же хэш, что у аватара-градиента → цвет ника совпадает с аватаром)
@@ -2221,7 +2235,7 @@ function renderThread(screen) {
         bubbles += `
         <div class="gp-bubble-wrap ${m.dir === 'out' ? 'gp-out' : 'gp-in'}${reactions.length ? ' gp-has-react' : ''}">
             ${stickerWithText?media:''}
-            <div class="gp-bubble${m.img&&m.mediaKind!=='sticker'?' gp-photo-bubble':''}${m.voice ? ' gp-bubble-voice' : ''}${m.mediaKind==='sticker'&&m.img&&!m.text?.trim()?' gp-sticker-bubble':''}${m.text?.trim()?' gp-has-message-text':''}" data-bmi="${mi}">${senderLabel}${stickerWithText?'':media}${shotHtml(m)}${m.img&&m.mediaKind!=='sticker'?`<div class="gp-photo-caption">${body}</div>`:body}<button class="gp-sms-del" data-smsdel="${mi}" title="Удалить">${ic('fa-xmark')}</button>${reactChip}</div>
+            <div class="gp-bubble${circle?' gp-circle-bubble':''}${!circle&&m.img&&m.mediaKind!=='sticker'?' gp-photo-bubble':''}${m.voice ? ' gp-bubble-voice' : ''}${m.mediaKind==='sticker'&&m.img&&!m.text?.trim()?' gp-sticker-bubble':''}${m.text?.trim()?' gp-has-message-text':''}" data-bmi="${mi}">${senderLabel}${stickerWithText?'':media}${shotHtml(m)}${!circle&&m.img&&m.mediaKind!=='sticker'?`<div class="gp-photo-caption">${body}</div>`:body}<button class="gp-sms-del" data-smsdel="${mi}" title="Удалить">${ic('fa-xmark')}</button>${reactChip}</div>
             ${tm || mi===t.messages.length-1 ? `<div class="gp-bubble-time gp-sms-message-foot">${tm?`<span>${esc(tm)}</span>`:''}${mi===t.messages.length-1?`<button type="button" class="gp-sms-inline-regen" id="gp-regen" title="${m.dir==='in'?'Другой ответ':'Получить ответ'}" aria-label="${m.dir==='in'?'Другой ответ':'Получить ответ'}" ${sending?'disabled':''}>${ic('fa-rotate-right')}</button>`:''}</div>` : ''}
         </div>`;
         mi++;
@@ -2230,7 +2244,7 @@ function renderThread(screen) {
     const typing = typingKey === t.key
         ? `<div class="gp-bubble-wrap gp-in gp-typing-wrap"><div class="gp-bubble gp-typing"><span></span><span></span><span></span></div></div>`
         : '';
-    const pendingBubbles=queued.map((entry,index)=>`<div class="gp-bubble-wrap gp-out gp-pending-message"><div class="gp-bubble">${entry.attachment?.image?`<div class="gp-bubble-img${entry.attachment.mediaKind==='sticker'?' gp-chat-sticker':''}">${phoneMediaHtml(entry.attachment.image,{zoom:false})}</div>`:''}${esc(entry.text)}<button type="button" class="gp-sms-del" data-queue-remove="${index}" aria-label="Убрать из серии">×</button></div><div class="gp-bubble-time">В серии · не отправлено</div></div>`).join('');
+    const pendingBubbles=queued.map(pendingSmsHtml).join('');
 
     const headerAva = t.isGroup
         ? `<div class="gp-avatar gp-avatar-sm gp-avatar-group">${ic('fa-users')}</div>`
@@ -2267,7 +2281,7 @@ function renderThread(screen) {
             ${bubbles || pendingBubbles ? bubbles+pendingBubbles : `<div class="gp-empty gp-empty-thread"><div class="gp-empty-icon">${ic('fa-message')}</div><div class="gp-empty-text">Начни переписку — сообщение попадёт<br>прямо в ролевую</div></div>`}
             ${typing}
         </div>
-        ${_smsDraftImage ? `<div class="gp-sms-attach">${phoneMediaHtml(_smsDraftImage,{zoom:false})}<span>Медиа приложено</span><button class="gp-iconbtn gp-danger" id="gp-attach-clear">${ic('fa-xmark')}</button></div>` : ''}
+        ${_smsDraftImage ? `<div class="gp-sms-attach">${getSmsAttachment(t.key)?.mediaKind==='circle'?circleHtml(_smsDraftImage):phoneMediaHtml(_smsDraftImage,{zoom:false})}<span>Медиа приложено</span><button class="gp-iconbtn gp-danger" id="gp-attach-clear">${ic('fa-xmark')}</button></div>` : ''}
         <div class="gp-inputbar">
             <button class="gp-iconbtn" id="gp-attach" title="Приложить фото">${ic('fa-paperclip')}</button>
             <button class="gp-iconbtn${_smsDraftVoice ? ' gp-voice-armed' : ''}" id="gp-voice-toggle" title="Голосовое сообщение">${ic('fa-microphone')}</button>
@@ -2275,7 +2289,6 @@ function renderThread(screen) {
             <button class="gp-send" id="gp-send" aria-label="${queued.length?'Отправить всю серию':'Отправить'}" title="${queued.length?'Отправить всю серию':'Отправить'}" ${sending ? 'disabled' : ''}>${ic('fa-paper-plane')}</button>
         </div>`;
 
-    screen.querySelectorAll('[data-queue-remove]').forEach(button=>button.onclick=()=>{smsQueue(t.key).splice(Number(button.dataset.queueRemove),1);render();});
     const threadApi = {render,toast,deleted:()=>{currentScreen='list';currentThreadKey=null;render();updateFabBadge();},changed:()=>{updatePhoneInjection();applyChatHiding();},call:contact=>{const pending=startPhoneCall(contact);goto('phone');pending.finally(()=>render()).catch(e=>toast(e.message,'fa-circle-exclamation'));}};
     threadApi.groupPhoto = updateGroupPhoto;
     threadApi.shareContactName = (key,text) => {
@@ -2294,6 +2307,13 @@ function renderThread(screen) {
     applyThreadAppearance(screen,t.key);
     screen.querySelector('#gp-thread-style')?.addEventListener('click',()=>editThreadAppearance(screen,t.key,{render,toast}));
     const msgs = screen.querySelector('#gp-msgs');
+    bindCircles(msgs);
+    msgs.addEventListener('click',event=>{
+        const remove=event.target.closest('[data-queue-remove]');
+        if(!remove||batchSending)return;
+        smsQueue(t.key).splice(Number(remove.dataset.queueRemove),1);
+        render();
+    });
     if(msgs){msgs.dataset.threadKey=t.key;if(scrollState)msgs.classList.add('gp-preserve-scroll');restoreSmsScroll(msgs,scrollState);}
 
     screen.querySelector('#gp-back')?.addEventListener('click', () => {
@@ -2355,6 +2375,7 @@ function renderThread(screen) {
     });
 
     // Скрепка: приложить фото к смс
+    const preview=screen.querySelector('.gp-sms-attach');if(preview)bindCircles(preview);
     const attachBtn = screen.querySelector('#gp-attach');
     attachBtn?.addEventListener('click', () => openSmsAttachments(screen,t,{attached:render}));
     screen.querySelector('#gp-attach-clear')?.addEventListener('click', () => {
@@ -2433,6 +2454,16 @@ function renderThread(screen) {
         if (!m || !m.photoDesc) return;
         const genKey = m.eventId || `${m.idx}:${m.tagStart}`;
         if (_mmsGenBusy.has(genKey)) return;
+        if (m.mediaKind==='circle'){
+            const owner=getMeta();
+            openSmsImageCreator(screen,t,{prompt:m.photoDesc,save:async({image,description})=>{
+                if(getMeta()!==owner)return;
+                const saved=await rewriteSmsTag(m,t,j=>{j.img=image;j.photo=description;});
+                if(!saved)toast('Сообщение не найдено');
+                render();
+            }},true);
+            return;
+        }
         if (!_imgGenReady) {
             const ready = await isImageGenAvailable();
             if (!ready) {
@@ -6752,6 +6783,7 @@ function privateSmsReplyTags(thread, result) {
     return result.replies.map(reply => {
         const sender = thread.isGroup ? reply.from : name;
         const sms = { from:sender, text:reply.text,
+            ...(reply.mediaKind==='circle'?{mediaKind:'circle'}:{}),
             ...(thread.isGroup ? {chat:name} : {}), ...(reply.forward ? {shot:reply.forward} : {}),
             ...(reply.voice ? {voice:true} : {}), ...(reply.photo ? {photo:reply.photo} : {}),...(reply.img?{img:reply.img,mediaKind:reply.mediaKind,stickerId:reply.stickerId,stickerCaption:reply.stickerCaption}:{}) };
         const payer = contactOriginalName(resolveContactKey(sender), sender);
@@ -6770,6 +6802,10 @@ function privateSmsReplyTags(thread, result) {
 // opts: {text, shot} — так уходит пересланный скрин поста (адресата и подпись
 // выбирают в шторке, поле ввода треда при этом не участвует)
 let batchSending=false;
+let pendingHostSms=null;
+export function isBatchSms(index){
+    return !!pendingHostSms && pendingHostSms.owner===getMeta() && pendingHostSms.message===SillyTavern.getContext().chat[index]?.mes;
+}
 async function doSend(key,opts={}) {
     if(batchSending||sending)return;
     if(opts.text!==undefined)return sendSmsSingle(key,opts);
@@ -6777,20 +6813,23 @@ async function doSend(key,opts={}) {
     const text=input?.value||'',attachment=getSmsAttachment(key);
     if(text.trim()||attachment?.image){
         enqueueSms(key,{text,attachment,voice:_smsDraftVoice});
-        if(input)input.value='';setSmsAttachment(key,null);_smsDraftVoice=false;clearDraft('gp-input');render();return;
+        if(input)input.value='';setSmsAttachment(key,null);_smsDraftVoice=false;clearDraft('gp-input');appendPendingSms(key,input);return;
     }
     if(!smsQueue(key).length)return;
     if(input)input.value='';setSmsAttachment(key,null);_smsDraftVoice=false;clearDraft('gp-input');
+    const target=getThread(key);
     const queue=smsQueue(key),items=takeSmsQueue(key),images=items.map(item=>item.attachment?.image).filter(Boolean);
     batchSending=true;
+    const button=document.getElementById('gp-send');
+    if(button)button.disabled=true;
     try{
         for(let index=0;index<items.length;index++){
             if(getMeta()!==owner){queue.unshift(...items.slice(index));return;}
-            const sent=await sendSmsSingle(key,{...items[index],deferReply:true});
+            const sent=await sendSmsSingle(key,{...items[index],target,deferReply:true});
             if(!sent){queue.unshift(...items.slice(index));return;}
         }
         if(getMeta()!==owner||!phoneActivityAllowed(version))return;
-        sending=true;typingKey=key;render();updatePhoneInjection();
+        sending=true;typingKey=key;applyChatHiding();render();updatePhoneInjection();
         const thread=getThread(key);if(!thread)return;
         const name=thread.originalName||thread.name||key;
         const reply=await generatePrivateSmsReply({threadKey:key,contactName:name,isGroup:!!thread.isGroup,members:thread.members||[],image:images.length?images:null});
@@ -6809,7 +6848,7 @@ async function sendSmsSingle(key, opts = {}) {
     const shot = opts.shot || null;
     const attachment=opts.attachment || (fromInput?getSmsAttachment(key):null);
     if (!text && !attachment?.image && !shot) return;
-    const t = getThread(key);
+    const t = opts.target || getThread(key);
     const name = t ? (t.originalName||t.name||t.key) : key;
     const isGroup = !!t?.isGroup;
     const draftImg = attachment?.image||null;
@@ -6829,6 +6868,7 @@ async function sendSmsSingle(key, opts = {}) {
     if(attachment?.stickerCaption)markerBase.stickerCaption=attachment.stickerCaption;
     if (asVoice) markerBase.voice = true;
     if (shot) markerBase.shot = shot;
+    if(draftImg&&!draftImg.startsWith('data:'))markerBase.img=draftImg;
     const marker = `<!--tel:out:${JSON.stringify(markerBase)}-->`;
     // Видимый формат по языку интерфейса ([SMS → X] на англ); сканер понимает оба
     const en = lang() === 'en';
@@ -6836,7 +6876,7 @@ async function sendSmsSingle(key, opts = {}) {
     const visible = isGroup
         ? (en ? `[${kindTok} to chat «${name}»]` : `[${kindTok} в чат «${name}»]`)
         : `[${kindTok} → ${name}]`;
-    const photoTok = en ? '*photo*' : '*фото*';
+    const photoTok = attachment?.mediaKind==='circle'?(en?'*video message*':'*кружок*'):en ? '*photo*' : '*фото*';
     // Скрин виден и модели: она должна понимать, ЧТО именно переслали
     const shotTok = shot ? `*${shot.app === 'msg' ? (en ? 'forwarded' : 'переслано') : (en ? 'screenshot' : 'скрин')}: ${shotLabel(shot)}*` : '';
     const bodyMes = `${marker}\n${visible} ${draftImg ? photoTok + ' ' : ''}${shotTok ? shotTok + ' ' : ''}${text}`;
@@ -6845,14 +6885,22 @@ async function sendSmsSingle(key, opts = {}) {
     const mes=bodyMes+'\n'+phoneTimeTag(outgoingTime);
     let outgoingSent=false;
     try {
-        await sendMessageAsUser(mes);
+        if(opts.deferReply)pendingHostSms={owner,message:mes};
+        try{await sendMessageAsUser(mes);}finally{pendingHostSms=null;}
         outgoingSent=true;
         if (getMeta() !== owner) return;
 
         const ctx = SillyTavern.getContext();
         const outgoing = ctx.chat?.findLast(message => message.is_user && message.mes === mes);
-        if(outgoing){outgoing.extra ||= {};outgoing.extra.phoneRpTime=outgoingRpTime;invalidateChatCache();await saveChatConditional();}
-        if (draftImg && outgoing) {
+        // Tavern already saved the timestamp tag and persisted media path.
+        // Leave the redundant extra timestamp for the next host save in a batch.
+        if(outgoing){
+            outgoing.extra ||= {};
+            outgoing.extra.phoneRpTime=outgoingRpTime;
+            invalidateChatCache();
+            if(!opts.deferReply)await saveChatConditional();
+        }
+        if (draftImg && outgoing && !markerBase.img) {
             let src = draftImg;
             try {
                 src = await persistPhoto(draftImg,'sms');
@@ -6864,8 +6912,8 @@ async function sendSmsSingle(key, opts = {}) {
             invalidateChatCache();
             await saveChatConditional();
         }
-        applyChatHiding();
         if(opts.deferReply)return true;
+        applyChatHiding();
         if (!phoneActivityAllowed(activityVersion)) return;
         typingKey = key;
         render();
@@ -6887,16 +6935,14 @@ async function sendSmsSingle(key, opts = {}) {
         await insertGhostReply(name,privateSmsReplyTags(thread,reply));
     } catch (e) {
         if (e.name === 'AbortError') return;
-        if(!outgoingSent&&attachment&&getMeta()===owner&&!getSmsAttachment(key))setSmsAttachment(key,attachment);
+        if(!opts.deferReply&&!outgoingSent&&attachment&&getMeta()===owner&&!getSmsAttachment(key))setSmsAttachment(key,attachment);
         console.error('[GlassPhone] send failed:', e);
-        toast('Не удалось получить ответ — нажми перегенерацию', 'fa-circle-exclamation');
-        return false;
+        toast(opts.deferReply?'Серия прервана. Неотправленные СМС остались в очереди.':'Не удалось получить ответ — нажми перегенерацию', 'fa-circle-exclamation');
+        return outgoingSent;
     } finally {
         sending = false;
         typingKey = null;
-        render();
-        updateFabBadge();
-        applyChatHiding();
+        if(!opts.deferReply){render();updateFabBadge();applyChatHiding();}
     }
 }
 

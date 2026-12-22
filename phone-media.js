@@ -90,3 +90,24 @@ export async function phoneMediaVisionData(src,blob) {
         }finally{video.removeAttribute('src');video.load();}
     }finally{URL.revokeObjectURL(url);}
 }
+
+export function circleHtml(src){
+    return '<div class="gp-video-circle">'+(isVideoMedia(src)
+        ? '<video playsinline preload="metadata" src="'+esc(src)+'#t=0.01"></video><button type="button" class="gp-circle-play" aria-label="Play / Pause"><i class="fa-solid fa-play"></i></button>'
+        : '<img loading="lazy" src="'+esc(src)+'" alt="GIF">')+'</div>';
+}
+
+export function bindCircles(host){
+    host.addEventListener('click',async event=>{
+        const button=event.target.closest('.gp-circle-play');
+        if(!button)return;
+        event.stopPropagation();
+        const video=button.previousElementSibling;
+        if(!video.paused){video.pause();return;}
+        document.querySelectorAll('#gp-phone .gp-video-circle video').forEach(other=>{if(other!==video)other.pause();});
+        video.onpause=()=>button.classList.remove('gp-playing');
+        video.onplaying=()=>button.classList.add('gp-playing');
+        try{await video.play();}
+        catch{button.textContent='⚠';button.title='MP4 / WebM';}
+    });
+}

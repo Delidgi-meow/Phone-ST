@@ -16,7 +16,7 @@ import { cleanContactName, contactNameKey, redirectedContactKey, resolveIdentity
 export const EXT_NAME = 'glassphone';
 // Версия для сверки инстансов (ПК ↔ айфон): видна в настройках и в консоли.
 // БАМПАТЬ при каждом коммите вместе с manifest.json!
-export const GP_VERSION = '2.58.40';
+export const GP_VERSION = '2.58.41';
 const META_KEY = 'glassphone';
 
 // ── Глобальные настройки ──
@@ -1503,7 +1503,7 @@ function scanChatUncached() {
                     const ei = extraImageOf(msg);
                     if (ei) entry.img = ei;
                 }
-                if (j.photo) entry.photoDesc = String(j.photo).slice(0, 200);
+                if (j.photo) entry.photoDesc = String(j.photo).slice(0, j.mediaKind==='circle'?1000:200);
                 const savedSticker=entry.img&&getMeta().stickers?.find(item=>item.image===entry.img);
                 if(savedSticker&&!entry.mediaKind){entry.mediaKind='sticker';entry.stickerId=savedSticker.id;entry.stickerCaption=savedSticker.caption||'';}
                 if (j.shot) entry.shot = j.shot;
@@ -1565,7 +1565,7 @@ function scanChatUncached() {
                     eventId: `${i}:${tm.index}`,
                 };
                 // ММС от персонажа: описание фото → стеклянная заглушка в пузыре
-                if (j.photo) entry.photoDesc = String(j.photo).slice(0, 200);
+                if (j.photo) entry.photoDesc = String(j.photo).slice(0, j.mediaKind==='circle'?1000:200);
                 // Голосовое: text = расшифровка, в пузыре рисуем дорожку
                 if (j.voice) entry.voice = true;
                 // Сгенерированное фото ММС (кнопка на заглушке пишет img в тег)

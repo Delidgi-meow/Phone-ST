@@ -6143,3 +6143,29 @@ body.gp-native-shell #gp-phone#gp-phone>.gp-statusbar{padding-top:22px!important
     border-radius: 50%;
     cursor: zoom-in;
 }
+
+/* SMS video notes */
+#gp-phone .gp-video-circle {
+    position:relative;display:grid;place-items:center;isolation:isolate;
+    width:min(210px,54vw);max-width:100%;aspect-ratio:1;overflow:hidden;
+    border-radius:50%;background:rgba(0,0,0,.32);margin:auto;
+}
+#gp-phone .gp-video-circle :is(video,img) {
+    position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:50%;
+}
+#gp-phone .gp-video-circle .gp-circle-play {
+    position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent;
+    color:white;font-size:24px;text-shadow:0 1px 6px #000;cursor:pointer;
+}
+#gp-phone .gp-circle-play.gp-playing i{opacity:0}
+#gp-phone .gp-sms-attach .gp-video-circle{width:36px;margin:0}
+#gp-phone .gp-sms-attach .gp-circle-play{font-size:12px;padding:0}
+#gp-phone #gp-msgs .gp-bubble-wrap>.gp-bubble.gp-circle-bubble,
+#gp-phone #gp-msgs .gp-pending-message>.gp-bubble:has(.gp-video-circle){
+    background:transparent!important;box-shadow:none!important;border:none!important;
+    padding:0!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+}
+#gp-phone .gp-circle-prompt{align-content:center;gap:8px;color:white;text-align:center;padding:20px;box-sizing:border-box}
+#gp-phone .gp-circle-prompt button{color:inherit;background:none;border:0;font:inherit;cursor:pointer}
+#gp-phone .gp-circle-prompt small{overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+#gp-phone .gp-circle-bubble .gp-video-circle{margin-bottom:6px}

@@ -6,7 +6,7 @@ import { generateRoleplayMedia } from './roleplay-media.js';
 import { eventSource, event_types, saveSettingsDebounced, saveChatConditional } from '../../../../script.js';
 import { getSettings, getMeta, GP_VERSION, invalidateChatCache, factoryReset, wipePhoneTraces, captureRoleplayOutgoing, setPhoneQuietMode } from './state.js';
 import { updatePhoneInjection } from './prompts.js';
-import { initUI, checkNewIncoming, resetIncomingCounters, updateFabBadge, requestPhoneRefresh as render, isPhoneOpen, closePhone, applySkin, applyWallpaper, applyChatHiding, toast, notifyBankReminders, notifyDeliveries, deliverScamSms } from './ui.js';
+import { isBatchSms, initUI, checkNewIncoming, resetIncomingCounters, updateFabBadge, requestPhoneRefresh as render, isPhoneOpen, closePhone, applySkin, applyWallpaper, applyChatHiding, toast, notifyBankReminders, notifyDeliveries, deliverScamSms } from './ui.js';
 import { harvestSocialTags, setUserHandle, getUserHandle, listIigProfiles, listIigStyles, listImageBuckets, currentExtModel, stripFakeJournal } from './social.js';
 import { harvestBankTags } from './bank.js';
 import { harvestPlanTags } from './plans.js';
@@ -602,7 +602,8 @@ jQuery(async () => {
         if (event_types.GENERATION_ENDED) {
             eventSource.on(event_types.GENERATION_ENDED, onNewMessage);
         }
-        eventSource.on(event_types.MESSAGE_SENT, () => {
+        eventSource.on(event_types.MESSAGE_SENT, index => {
+            if(isBatchSms(index))return;
             if (!getSettings().isEnabled) return;
             if(stampNewChatMessage(SillyTavern.getContext()?.chat?.at(-1)))saveChatConditional().catch(console.warn);
             updatePhoneInjection();
@@ -610,7 +611,11 @@ jQuery(async () => {
             if (isPhoneOpen()) render();
         });
         if (event_types.USER_MESSAGE_RENDERED) {
-            eventSource.on(event_types.USER_MESSAGE_RENDERED, () => applyChatHiding());
+            eventSource.on(event_types.USER_MESSAGE_RENDERED, index => {
+                if(!isBatchSms(index))return applyChatHiding();
+                if(getSettings().isEnabled&&getSettings().hideSmsInChat!==false)
+                    document.querySelector('#chat .mes[mesid="'+Number(index)+'"]')?.classList.add('gp-sms-hidden');
+            });
         }
         if (event_types.CHARACTER_MESSAGE_RENDERED) {
             eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, () => applyChatHiding());
