@@ -16,7 +16,7 @@ import { cleanContactName, contactNameKey, redirectedContactKey, resolveIdentity
 export const EXT_NAME = 'glassphone';
 // Версия для сверки инстансов (ПК ↔ айфон): видна в настройках и в консоли.
 // БАМПАТЬ при каждом коммите вместе с manifest.json!
-export const GP_VERSION = '2.58.41';
+export const GP_VERSION = '2.58.42';
 const META_KEY = 'glassphone';
 
 // ── Глобальные настройки ──
@@ -1491,6 +1491,7 @@ function scanChatUncached() {
                 const tagStart = text.indexOf(om[0]);
                 const entry = { dir: 'out', text: displayBody, idx: i, time, tagStart, tagEnd: tagStart + om[0].length, tagText: om[0] };
                 if(j.actor){entry.actor=String(j.actor);entry.tagText=j.deviceTag||entry.tagText;}
+                if(typeof j.batchId==='string')entry.batchId=j.batchId;
                 if(j.mediaKind)entry.mediaKind=j.mediaKind;
                 if(j.stickerId)entry.stickerId=j.stickerId;
                 if(j.stickerCaption)entry.stickerCaption=j.stickerCaption;

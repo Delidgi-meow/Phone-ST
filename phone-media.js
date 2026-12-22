@@ -22,11 +22,11 @@ export function phoneMediaHtml(src,{className='',zoom=true}={}) {
 function readData(file) {
     return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(new Error('Не удалось прочитать файл'));reader.onload=()=>resolve(String(reader.result));reader.readAsDataURL(file);});
 }
-function mediaEvent(element,event) {
+function mediaEvent(element,event,timeout=15000) {
     return new Promise((resolve,reject)=>{
         const clear=()=>{clearTimeout(timer);element.removeEventListener(event,ok);element.removeEventListener('error',fail);};
         const ok=()=>{clear();resolve();},fail=()=>{clear();reject(new Error('Не удалось прочитать видео. Попробуй MP4 или WebM.'));};
-        const timer=setTimeout(fail,15000);element.addEventListener(event,ok,{once:true});element.addEventListener('error',fail,{once:true});
+        const timer=setTimeout(fail,timeout);element.addEventListener(event,ok,{once:true});element.addEventListener('error',fail,{once:true});
     });
 }
 export async function uploadPhoneMedia(file,name='media') {
@@ -75,18 +75,33 @@ export async function phoneMediaVisionData(src,blob) {
         if(gif){const image=new Image();const loaded=mediaEvent(image,'load');image.src=url;await loaded;return contactSheet([image],['GIF: one still frame only; motion unavailable']);}
         const video=document.createElement('video');video.preload='auto';video.muted=true;video.playsInline=true;
         try{
-            const loaded=mediaEvent(video,'loadeddata');video.src=url;await loaded;
+            // Some mobile browsers skip loadeddata in data-saving mode.
+            const loaded=mediaEvent(video,'loadedmetadata');
+            video.src=url;
+            video.load();
+            await loaded;
+            if(video.readyState<2){
+                const ready=mediaEvent(video,'canplay');
+                video.play().catch(()=>{});
+                await ready;
+                video.pause();
+            }
+            const first=contactSheet([video],['Video: first decoded frame; no audio']);
             // Some valid recorded WebM files have no duration index. A single
             // labeled frame is preferable to inventing a timeline or failing.
-            if(!Number.isFinite(video.duration)||video.duration<=0)return contactSheet([video],['Video: first frame only; duration unavailable; no audio']);
+            if(!Number.isFinite(video.duration)||video.duration<=0)return first;
             const frames=[],labels=[];
             for(const fraction of [.02,.33,.66,.98]){
                 const time=Math.min(video.duration-.001,Math.max(0,video.duration*fraction));
-                if(Math.abs(video.currentTime-time)>.001){const seeked=mediaEvent(video,'seeked');video.currentTime=time;await seeked;}
+                if(Math.abs(video.currentTime-time)>.001){try{
+                        const seeked=mediaEvent(video,'seeked',3500);
+                        video.currentTime=time;
+                        await seeked;
+                    }catch{break;}}
                 const canvas=document.createElement('canvas'),scale=Math.min(1,768/Math.max(video.videoWidth,video.videoHeight));
                 canvas.width=Math.max(1,Math.round(video.videoWidth*scale));canvas.height=Math.max(1,Math.round(video.videoHeight*scale));canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);frames.push(canvas);labels.push(time.toFixed(1)+'s / '+video.duration.toFixed(1)+'s; no audio');
             }
-            return contactSheet(frames,labels);
+            return frames.length?contactSheet(frames,labels):first;
         }finally{video.removeAttribute('src');video.load();}
     }finally{URL.revokeObjectURL(url);}
 }

@@ -129,7 +129,13 @@ let _smsDraftVoice = false;     // режим голосового: текст �
 
 // Черновики полей ввода. Живут ВНЕ DOM, поэтому переживают и перерисовку
 // (генерация картинки, публикация, новое сообщение), и закрытие телефона.
-const _drafts = new Map();
+const draftsByChat = new WeakMap();
+const renderedDrafts = new WeakMap();
+function chatDrafts(){
+    const owner=getMeta();
+    if(!draftsByChat.has(owner))draftsByChat.set(owner,new Map());
+    return draftsByChat.get(owner);
+}
 let _lastFocusKey = null;       // автофокус — только при смене экрана
 
 async function generatePostImage(post, onStatus = null, cancelKey = null) {
@@ -150,29 +156,37 @@ function draftScope() {
 
 function captureDrafts(root) {
     if (!root) return;
-    const scope = draftScope();
+    // Navigation has already changed currentScreen/currentThreadKey. Save to
+    // the owner and scope of the form that is still in the DOM.
+    const previous=renderedDrafts.get(root);
+    if(!previous)return;
+    const {scope,drafts}=previous;
     root.querySelectorAll('textarea[id], input[id]').forEach(el => {
         if (/^gp-(?:web|map|call|book|dial|widget)-/.test(el.id)) return;
         if (el.type === 'file' || el.type === 'checkbox' || el.type === 'radio' || el.type === 'color') return;
-        _drafts.set(`${scope}:${el.id}`, el.value);
+        drafts.set(`${scope}:${el.id}`, el.value);
     });
 }
 
 function restoreDrafts(root) {
     if (!root) return;
-    const scope = draftScope();
+    const scope = draftScope(),drafts=chatDrafts();
+    renderedDrafts.set(root,{scope,drafts});
     root.querySelectorAll('textarea[id], input[id]').forEach(el => {
         if (/^gp-(?:web|map)-/.test(el.id)) return;
         if (el.type === 'file' || el.type === 'checkbox' || el.type === 'radio' || el.type === 'color') return;
-        const saved = _drafts.get(`${scope}:${el.id}`);
+        const saved = drafts.get(`${scope}:${el.id}`);
         // Только в пустое поле: не затираем значения, выставленные рендером
-        if (saved !== undefined && saved !== '' && !el.value) el.value = saved;
+        if (saved !== undefined && saved !== '' && !el.value) {
+            el.value=saved;
+            if(scope.startsWith('thread:')&&el.id==='gp-input')el.dispatchEvent(new Event('input'));
+        }
     });
 }
 
 // Поле очищено осознанно (отправка/публикация) — забыть черновик
 export function clearDraft(id) {
-    _drafts.delete(`${draftScope()}:${id}`);
+    chatDrafts().delete(`${draftScope()}:${id}`);
 }
 let _mmsGenBusy = new Set();    // ММС в процессе генерации фото (по eventId)
 let genBusy = false;            // идёт генерация ленты/комментов
@@ -2149,7 +2163,16 @@ function voiceBubbleHtml(m) {
     return `<div class="gp-voice" style="--gp-voice-dur:${dur}s"><button class="gp-voice-play" data-voiceplay aria-label="Воспроизвести">${ic('fa-play')}</button><div class="gp-voice-wave">${bars}</div><span class="gp-voice-dur">${fmtVoiceDur(dur)}</span></div>${m.text ? `<div class="gp-voice-tr">${esc(m.text)}</div>` : ''}`;
 }
 
-function pendingSmsHtml(entry,index){return `<div class="gp-bubble-wrap gp-out gp-pending-message"><div class="gp-bubble">${entry.attachment?.mediaKind==='circle'?circleHtml(entry.attachment.image):entry.attachment?.image?`<div class="gp-bubble-img${entry.attachment.mediaKind==='sticker'?' gp-chat-sticker':''}">${phoneMediaHtml(entry.attachment.image,{zoom:false})}</div>`:''}${esc(entry.text)}<button type="button" class="gp-sms-del" data-queue-remove="${index}" aria-label="Убрать из серии">×</button></div><div class="gp-bubble-time">В серии · не отправлено</div></div>`;}
+function pendingSmsHtml({attachment,text},index){
+    const circle=attachment?.mediaKind==='circle';
+    const media=circle?circleHtml(attachment.image):attachment?.image
+        ? `<div class="gp-bubble-img${attachment.mediaKind==='sticker'?' gp-chat-sticker':''}">${phoneMediaHtml(attachment.image,{zoom:false})}</div>`:'';
+    const separate=circle&&text.trim();
+    return `<div class="gp-bubble-wrap gp-out gp-pending-message">
+        ${separate?media:''}
+        <div class="gp-bubble">${separate?'':media}${esc(text)}<button type="button" class="gp-sms-del" data-queue-remove="${index}" aria-label="Убрать из серии">×</button></div>
+        <div class="gp-bubble-time">В серии · не отправлено</div></div>`;
+}
 
 function appendPendingSms(key,input){
     const msgs=document.getElementById('gp-msgs'),queue=smsQueue(key);
@@ -2228,14 +2251,14 @@ function renderThread(screen) {
         const senderLabel = t.isGroup && m.dir === 'in' && m.from
             ? `<div class="gp-bubble-sender" style="color:${senderColor(m.from)}">${esc(m.from)}</div>` : '';
         if(m.mediaKind==='sticker')media=media.replace('gp-bubble-img','gp-bubble-img gp-chat-sticker');
-        const stickerWithText=m.mediaKind==='sticker'&&m.img&&!!m.text?.trim();
+        const separateMedia=(circle||m.mediaKind==='sticker'&&m.img)&&!!m.text?.trim();
         const body = (m.actor?`<small class="gp-device-actor">С телефона отправил(а): ${esc(m.actor)}</small>`:'')+(m.voice ? voiceBubbleHtml(m) : esc(m.text));
         const reactions = smsReactions(m);
         const reactChip=smsReactionChips(m,reactionAvatar,getUserName().slice(0,1),reactionBotAvatar);
         bubbles += `
         <div class="gp-bubble-wrap ${m.dir === 'out' ? 'gp-out' : 'gp-in'}${reactions.length ? ' gp-has-react' : ''}">
-            ${stickerWithText?media:''}
-            <div class="gp-bubble${circle?' gp-circle-bubble':''}${!circle&&m.img&&m.mediaKind!=='sticker'?' gp-photo-bubble':''}${m.voice ? ' gp-bubble-voice' : ''}${m.mediaKind==='sticker'&&m.img&&!m.text?.trim()?' gp-sticker-bubble':''}${m.text?.trim()?' gp-has-message-text':''}" data-bmi="${mi}">${senderLabel}${stickerWithText?'':media}${shotHtml(m)}${!circle&&m.img&&m.mediaKind!=='sticker'?`<div class="gp-photo-caption">${body}</div>`:body}<button class="gp-sms-del" data-smsdel="${mi}" title="Удалить">${ic('fa-xmark')}</button>${reactChip}</div>
+            ${separateMedia?media:''}
+            <div class="gp-bubble${circle&&!separateMedia?' gp-circle-bubble':''}${!circle&&m.img&&m.mediaKind!=='sticker'?' gp-photo-bubble':''}${m.voice ? ' gp-bubble-voice' : ''}${m.mediaKind==='sticker'&&m.img&&!m.text?.trim()?' gp-sticker-bubble':''}${m.text?.trim()?' gp-has-message-text':''}" data-bmi="${mi}">${senderLabel}${separateMedia?'':media}${shotHtml(m)}${!circle&&m.img&&m.mediaKind!=='sticker'?`<div class="gp-photo-caption">${body}</div>`:body}<button class="gp-sms-del" data-smsdel="${mi}" title="Удалить">${ic('fa-xmark')}</button>${reactChip}</div>
             ${tm || mi===t.messages.length-1 ? `<div class="gp-bubble-time gp-sms-message-foot">${tm?`<span>${esc(tm)}</span>`:''}${mi===t.messages.length-1?`<button type="button" class="gp-sms-inline-regen" id="gp-regen" title="${m.dir==='in'?'Другой ответ':'Получить ответ'}" aria-label="${m.dir==='in'?'Другой ответ':'Получить ответ'}" ${sending?'disabled':''}>${ic('fa-rotate-right')}</button>`:''}</div>` : ''}
         </div>`;
         mi++;
@@ -2557,7 +2580,12 @@ async function doRegen(key) {
     typingKey = key;
     render();
     try {
-        const reply = await generatePrivateSmsReply({ threadKey:key, contactName:thread.originalName || thread.name,
+        const images=[];
+        const lastBatch=messages.at(-1)?.batchId;
+        for(let i=messages.length-1;i>=0&&messages[i].dir==='out'&&messages[i].batchId===lastBatch;i--){
+            if(messages[i].img)images.unshift(messages[i].img);
+        }
+        const reply = await generatePrivateSmsReply({ image:images.length?images:null, threadKey:key, contactName:thread.originalName || thread.name,
             isGroup:thread.isGroup, members:thread.members || [], messages, regenerate:batch.length > 0 });
         if (getMeta() !== owner || !phoneActivityAllowed(version)) return;
         const tags = privateSmsReplyTags(thread, reply);
@@ -6817,7 +6845,7 @@ async function doSend(key,opts={}) {
     }
     if(!smsQueue(key).length)return;
     if(input)input.value='';setSmsAttachment(key,null);_smsDraftVoice=false;clearDraft('gp-input');
-    const target=getThread(key);
+    const target=getThread(key),batchId=Date.now().toString(36);
     const queue=smsQueue(key),items=takeSmsQueue(key),images=items.map(item=>item.attachment?.image).filter(Boolean);
     batchSending=true;
     const button=document.getElementById('gp-send');
@@ -6825,7 +6853,7 @@ async function doSend(key,opts={}) {
     try{
         for(let index=0;index<items.length;index++){
             if(getMeta()!==owner){queue.unshift(...items.slice(index));return;}
-            const sent=await sendSmsSingle(key,{...items[index],target,deferReply:true});
+            const sent=await sendSmsSingle(key,{...items[index],target,batchId,deferReply:true});
             if(!sent){queue.unshift(...items.slice(index));return;}
         }
         if(getMeta()!==owner||!phoneActivityAllowed(version))return;
@@ -6862,6 +6890,7 @@ async function sendSmsSingle(key, opts = {}) {
     // Сообщение чата: скрытый маркер + видимый текст (модель и без инжекции поймёт формат)
     const markerBase = isGroup ? { to: `группа:${name}` } : { to: name, contactKey:key };
     markerBase.text=text;
+    if(opts.batchId)markerBase.batchId=opts.batchId;
     if(attachment?.description)markerBase.photo=attachment.description;
     if(attachment?.mediaKind)markerBase.mediaKind=attachment.mediaKind;
     if(attachment?.stickerId)markerBase.stickerId=attachment.stickerId;
@@ -7155,7 +7184,7 @@ function phoneWebApi() {
         contacts: () => getThreadList().map(t => ({ key: t.key, name: t.name })),
         share: (key, text) => {
             currentThreadKey = key;
-            _drafts.set('thread:' + key + ':gp-input', text);
+            chatDrafts().set('thread:' + key + ':gp-input', text);
             goto('thread');
             const input = document.getElementById('gp-input');
             if (input) { input.value = text; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus(); }

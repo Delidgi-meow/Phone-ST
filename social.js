@@ -4,7 +4,7 @@ import { applyBotSmsReactions } from './sms-bot-reactions.js';
 import { SMS_REACTIONS } from './sms-reactions.js';
 import { stampPhoneText } from './phone-clock.js';
 import { makeCircle } from './circle-video.js';
-import { phoneMediaVisionData, phoneMediaVisionBatch } from './phone-media.js';
+import { phoneMediaVisionData, phoneMediaVisionBatch, isVideoMedia, isGifMedia } from './phone-media.js';
 import { getRpNow, realToRpDate, rpElapsedMs, phoneRecordElapsedMs } from './state.js';
 import { directConversationMedia, directReplyRoleError } from './direct-context.js';
 import { smsConversationHistory, SMS_CONTINUITY } from './sms-context.js';
@@ -1036,10 +1036,21 @@ export function rpContextBlock(count = 12, { publicOnly = false } = {}) {
 // Любой источник картинки → dataURL (бэкенды вижна не умеют относительные пути
 // вроде /user/images/... — картинки картинко-расширения хранятся файлами)
 async function toDataUrl(src) {
+    if(Array.isArray(src)&&src.length===1)return toDataUrl(src[0]);
     if(Array.isArray(src)){const data=[];for(const image of src){const result=await toDataUrl(image);if(!result)throw new Error('Не удалось прочитать одно из вложений');data.push(result);}return data.length?phoneMediaVisionBatch(data):null;}
     if(!src)return null;
-    try{const response=await fetch(String(src));if(!response.ok)return null;return await phoneMediaVisionData(src,await response.blob());}
-    catch(error){console.warn('[GlassPhone] Media vision:',error);return null;}
+    const kind=isVideoMedia(src)?'Видео':isGifMedia(src)?'GIF':'Фото';
+    try{
+        const response=await fetch(String(src));
+        if(!response.ok)throw new Error('HTTP '+response.status);
+        const data=await phoneMediaVisionData(src,await response.blob());
+        if(kind!=='Фото')logOk(kind+' для модели','Кадры подготовлены · JPEG');
+        return data;
+    }catch(error){
+        logFail(kind+' для модели',error.message);
+        console.warn('[GlassPhone] Media vision:',error);
+        return null;
+    }
 }
 
 // ── Прямой запрос ТЕКУЩИМ chat-completion подключением (без профиля/пресета) ──

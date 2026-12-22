@@ -161,6 +161,7 @@ const DICT = {
     'Город молчит — попробуй ещё раз': 'The town is quiet — try again',
     'Нажми ↻ — город начнёт сплетничать': 'Tap ↻ and the town starts talking',
     'Городские сплетни. Присылают анонимно': 'Town gossip. Sent in anonymously',
+    'Анонимные вопросы в сторис': 'Anonymous questions in stories',
     'Анонимка «Подслушано» в каналах': 'The «Overheard» anonymous channel',
     'Узнать автора анонимки': 'Unmasking an anonymous sender',
     'цена первого имени, дальше растёт': 'price of the first name, rises after that',

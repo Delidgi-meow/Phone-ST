@@ -30,10 +30,27 @@ export function openSmsAttachments(host,thread,api) {
     shade.querySelector('[data-circle-pick]').onclick=()=>pick(true);
     shade.querySelector('[data-circle-create]').onclick=()=>openSmsImageCreator(host,thread,api,true);
     input.onchange=async()=>{
-        const file=input.files?.[0];if(!file)return;shade.querySelectorAll('button:not([data-sheet-close])').forEach(b=>b.disabled=true);
-        try{const selected=[];for(const file of input.files){if(circle&&!isVideoMedia(file.name)&&file.type!=='image/gif')throw new Error(L('Выбери GIF или видео','Choose a GIF or video'));
-            const image=await uploadPhoneMedia(file,'sms');if(!current(shade))return;if(circle&&!isVideoMedia(image)&&!isGifMedia(image))throw new Error(L('Нужен GIF или видео','Expected a GIF or video'));
-            selected.push(circle?{image,mediaKind:'circle',description:isGifMedia(image)?'GIF':'Video'}:{image,description:''});}for(const attachment of selected.slice(0,-1))enqueueSms(thread.key,{text:'',attachment});if(getSmsAttachment(thread.key))enqueueSms(thread.key,{text:'',attachment:getSmsAttachment(thread.key)});setSmsAttachment(thread.key,selected.at(-1));closePhoneSheet(shade);api.attached();}
+        const files=Array.from(input.files||[]);
+        if(!files.length)return;
+        const initial=getSmsAttachment(thread.key);
+        shade.querySelectorAll('button:not([data-sheet-close])').forEach(b=>b.disabled=true);
+        try{
+            const selected=[];
+            for(const file of files){
+                if(circle&&!isVideoMedia(file.name)&&file.type!=='image/gif')throw new Error(L('Выбери GIF или видео','Choose a GIF or video'));
+                const image=await uploadPhoneMedia(file,'sms');
+                // The picker can disappear during upload. Keep the attachment in
+                // its original conversation unless a newer selection replaced it.
+                if(getMeta()!==owner||!isPhoneAppInstalled(phoneApp)||getSmsAttachment(thread.key)!==initial)return;
+                if(circle&&!isVideoMedia(image)&&!isGifMedia(image))throw new Error(L('Нужен GIF или видео','Expected a GIF or video'));
+                selected.push(circle?{image,mediaKind:'circle',description:isGifMedia(image)?'GIF':'Video'}:{image,description:''});
+            }
+            if(initial)enqueueSms(thread.key,{text:'',attachment:initial});
+            for(const attachment of selected.slice(0,-1))enqueueSms(thread.key,{text:'',attachment});
+            setSmsAttachment(thread.key,selected.at(-1));
+            if(shade.isConnected)closePhoneSheet(shade);
+            if(host.querySelector('#gp-msgs')?.dataset.threadKey===thread.key)api.attached();
+        }
         catch(error){if(current(shade))shade.querySelector('[data-photo-status]').textContent=error.message;}
         finally{if(shade.isConnected)shade.querySelectorAll('button').forEach(b=>b.disabled=false);}
     };

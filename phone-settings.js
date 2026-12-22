@@ -1,8 +1,6 @@
 import { clearPhoneHistory } from './phone-cleanup.js';
 import { clearPhoneCaches } from './state.js';
 import { lang } from './i18n.js';
-import { getSettings } from './state.js';
-import { saveSettingsDebounced } from '../../../../script.js';
 const L=(ru,en)=>lang()==='en'?en:ru;
 const I=n=>'<i class="fa-solid '+n+'" aria-hidden="true"></i>';
 let panel=null,settingsApi=null;
@@ -35,8 +33,7 @@ export function renderPhoneSettings(screen,api){
     screen.innerHTML='<header class="gp-header"><button type="button" class="gp-iconbtn" id="gp-settings-back" aria-label="'+L('На главный экран','Home')+'">'+I('fa-chevron-left')+'</button><h2>'+L('Настройки','Settings')+'</h2><span class="gp-settings-header-space"></span></header>'+
         '<div class="gp-phone-settings"><div class="gp-phone-settings-links">'+
         [['appearance','fa-palette',L('Оформление телефона','Phone appearance'),L('Тема, иконки и главный экран','Theme, icons and home screen')],['lock','fa-lock',L('Экран блокировки','Lock screen'),L('Часы, дата и отдельные обои','Clock, date and wallpaper')],['chats','fa-comments',L('Оформление переписок','Chat appearance'),L('Общий стандарт обоев и пузырей','Default wallpaper and bubbles')]].map(([id,icon,title,subtitle])=>'<button type="button" data-settings-open="'+id+'"><i class="fa-solid '+icon+'" aria-hidden="true"></i><span><b>'+title+'</b><small>'+subtitle+'</small></span>'+I('fa-chevron-right')+'</button>').join('')+
-        '</div><details class="gp-phone-extra-group"><summary>'+L('Сторис','Stories')+'</summary><label class="gp-story-questions-setting"><span class="gp-story-questions-copy"><b id="gp-story-questions-title">'+L('Анонимные вопросы','Anonymous questions')+'</b><small id="gp-story-questions-hint">'+L('В сторис со стикером. Сбор — вручную.','Stories with a sticker. Collected manually.')+'</small></span><span class="gp-story-questions-switch"><input type="checkbox" role="switch" aria-labelledby="gp-story-questions-title" aria-describedby="gp-story-questions-hint" data-story-questions-setting '+(getSettings().storyQuestionsEnabled!==false?'checked':'')+'><span class="gp-story-questions-track" aria-hidden="true"></span></span></label></details><div class="gp-phone-settings-mount"></div></div>';
-    screen.querySelector('[data-story-questions-setting]').onchange=e=>{getSettings().storyQuestionsEnabled=e.target.checked;saveSettingsDebounced();};
+        '</div><div class="gp-phone-settings-mount"></div></div>';
     screen.querySelector('#gp-settings-back').onclick=api.home;
 
     screen.querySelector('[data-settings-open="appearance"]').onclick=api.appearance;

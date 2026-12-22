@@ -107,6 +107,7 @@ function setupSettingsPanel() {
             <div class="gp-settings-group-body">
                 <div class="gp-settings-checks">
                     <label><input type="checkbox" id="gp-set-sociallog" ${s.socialLogToChat !== false ? 'checked' : ''}><span>Журнал соцсетей в чат</span></label>
+                    <label><input type="checkbox" id="gp-set-story-questions" ${s.storyQuestionsEnabled!==false?'checked':''}><span>Анонимные вопросы в сторис</span></label>
                     <label><input type="checkbox" id="gp-set-rpsms" ${s.captureRoleplaySms !== false ? 'checked' : ''}><span>Переносить мои СМС из ролевой</span></label>
                     <label><input type="checkbox" id="gp-set-compact" ${s.compactRules ? 'checked' : ''}><span>Компактные правила в инжекте</span></label>
                     <label><input type="checkbox" id="gp-set-safearea" ${s.forceSafeArea ? 'checked' : ''}><span>Экран с системной панелью (сдвинуть телефон)</span></label>
@@ -349,6 +350,10 @@ function setupSettingsPanel() {
         getSettings().forceSafeArea = this.checked;
         saveSettingsDebounced();
         document.body.classList.toggle('gp-native-shell', this.checked);
+    });
+    $('#gp-set-story-questions').on('change', function () {
+        getSettings().storyQuestionsEnabled=this.checked;
+        saveSettingsDebounced();
     });
     $('#gp-set-anon').on('change', function () {
         getSettings().anonChannel = this.checked;
