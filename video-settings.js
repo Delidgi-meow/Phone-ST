@@ -19,20 +19,22 @@ export function videoConfig(settings,profiles){
     const profile=settings.videoProfileId==null?profiles[0]:profiles.find(p=>p.id===settings.videoProfileId);
     if(!profile)return null;
     const catalog=settings.videoCatalogs?.[profileKey(profile)]||[];
-    const fallback=profile.naistera?naistera:profile.api==='openrouter'?router:
+    const close=profile.host==='api.closerouter.dev';
+    const fallback=close?['google/veo-3.1-lite','google/veo-3.1-fast','google/veo-3.1','google/gemini-omni-flash-preview']:profile.naistera?naistera:profile.api==='openrouter'?router:
         ['api.x.ai','api.grok.com'].includes(profile.host)?grok:profile.api==='gemini'?google:sora;
     const models=catalog.length?catalog.map(row=>row.id):fallback;
     const model=settings.videoModel||(models.includes(profile.defaultModel)?profile.defaultModel:'')||models[0];
     const info=catalog.find(row=>row.id===model);
-    const protocol=profile.naistera?'naistera':settings.videoProtocol||inferProtocol(profile,model,info);
+    const protocol=close?'router':profile.naistera?'naistera':settings.videoProtocol||inferProtocol(profile,model,info);
     const durations=profile.naistera?[]:info?.durations?.length?info.durations:
-        protocol==='veo'?[4,6,8]:protocol==='openai'?[4,8,12]:Array.from({length:13},(_,i)=>i+3);
+        (protocol==='veo'||(close&&model.startsWith('google/veo-')))?[4,6,8]:protocol==='openai'?[4,8,12]:Array.from({length:13},(_,i)=>i+3);
     const seconds=durations.includes(settings.videoSeconds)?settings.videoSeconds:durations[0]??null;
-    const canReference=info?.refs!==false&&protocol!=='openai'&&
+    const limits=info?.limits?.filter(row=>!row.durations.length||row.durations.includes(seconds));
+    const canReference=(!limits||limits.length>0)&&info?.refs!==false&&protocol!=='openai'&&
         (protocol!=='veo'||(seconds===8&&model.split('/').at(-1)==='veo-3.1-generate-preview'));
-    const refHint=canReference?'':protocol==='veo'?L('Для референса выбери Veo 3.1 Generate Preview на 8 с или Gemini Omni.','For references choose Veo 3.1 Generate Preview at 8 s or Gemini Omni.'):
+    const refHint=canReference?'':limits&&!limits.length?L('Для этой длительности нет режима с референсом.','References unavailable for this duration.'):close?L('Для этой модели CloseRouter не указал режим references. Доступно создание без фото.','CloseRouter lists no references mode for this model. Generate without a photo.'):protocol==='veo'?L('Для референса выбери Veo 3.1 Generate Preview на 8 с или Gemini Omni.','For references choose Veo 3.1 Generate Preview at 8 s or Gemini Omni.'):
         L('Этот режим работает без фото. Первый кадр не задаётся.','This mode is text-only. No first frame will be set.');
-    return {profile,models,model,seconds,durations,protocol,info,canReference,refHint};
+    return {profile,models,model,seconds,durations,protocol,info,limits,canReference,refHint};
 }
 
 export function bindVideoSettings(panel,settings,profiles,save,load){
@@ -54,7 +56,7 @@ export function bindVideoSettings(panel,settings,profiles,save,load){
         model.add(new Option(L('Другой ID…','Custom ID…'),'__custom'));
         custom.hidden=true;
         custom.value=config?.model||'';
-        protocol.closest('label').hidden=!config||config.profile.naistera;
+        protocol.closest('label').hidden=!config||config.profile.naistera||config.profile.host==='api.closerouter.dev';
         protocol.value=settings.videoProtocol||'';
         seconds.disabled=!config?.seconds;
         seconds.replaceChildren(...(config?.seconds?config.durations.map(n=>new Option(n+L(' сек',' s'),String(n))):[new Option(L('Авто','Auto'),'')]));

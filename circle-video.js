@@ -46,6 +46,8 @@ async function veo({google:api,request},prompt,signal,config,references){
 
 export async function makeCircle(mod,settings,description,signal,config,refs=[]){
     if(refs.length&&!config.canReference)throw Error(L('Для этого режима недоступны референсы.','References are unavailable in this mode.'));
+    if(refs.length&&config.limits&&!config.limits.some(row=>refs.length>=row.min&&refs.length<=row.max))
+        throw Error(L('Недопустимое количество референсов. Допустимо ','Invalid reference count. Allowed ')+config.limits.map(row=>row.min+'–'+row.max).join(', '));
     const references=await Promise.all(refs.map(ref=>prepareReference(ref,signal)));
     const prompt='Short video message. Keep the action centered inside the middle square for a circular crop. No borders or phone UI. '+(references.length?'Use the provided images only as identity references. Create a new opening shot, pose and composition. Preserve the same person’s face, hair, complexion and distinctive features from the supplied images throughout the clip. '+references.map(r=>r.description).filter(Boolean).join(' ')+' ':'')+description;
     let data;

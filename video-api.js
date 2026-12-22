@@ -3,13 +3,23 @@ const L=(ru,en)=>lang()==='en'?en:ru;
 const videoId=/(?:^|[/:_.-])(?:veo|sora|kling|wan|seedance|hailuo|runway|luma|pika|vidu|cogvideo|hunyuanvideo|jimeng|ltx|pixverse|video|t2v|i2v|r2v|grok-imagine-video|gemini-omni|dream-machine|minimax-video)(?:[0-9./:_-]|$)/i;
 export const looksLikeVideo=id=>videoId.test(id||'');
 
+function videoError(data,key){
+    const error=data?.error??data;
+    let message=[error?.code,error?.message,error?.detail,typeof error==='string'?error:'']
+        .filter(value=>typeof value==='string').join(' ').trim();
+    if(key)message=message.replaceAll(key,'***');
+    return message.replace(/(?:Bearer\s+|https?:\/\/|data:|sk-)[^\s"]+|[\w+/=-]{60,}/gi,'***')
+        .replace(/\s+/g,' ').slice(0,300);
+}
+
 export function videoClient(settings,signal){
     const endpoint=settings.endpoint;
     if(!endpoint||settings.rawEndpoint)throw Error(L('Укажи базовый адрес API в профиле.','Set an API base URL in the profile.'));
     const base=new URL(endpoint);
     const native=base.hostname==='generativelanguage.googleapis.com';
     if(base.protocol!=='https:'&&!['localhost','127.0.0.1','[::1]'].includes(base.hostname))throw Error('HTTPS required');
-    const prefix=base.origin+base.pathname.replace(/\/$/,'').replace(/\/v1(beta)?$/,'');
+    const close=base.hostname==='api.closerouter.dev';
+    const prefix=close?base.origin:base.origin+base.pathname.replace(/\/$/,'').replace(/\/v1(beta)?$/,'');
     const google=prefix+(/(^|\.)rout\.my$/.test(base.hostname)&&!prefix.endsWith('/compatible')?'/compatible':'')+'/v1beta/';
     const v1=prefix+'/v1/';
     async function request(url,body){
@@ -25,10 +35,14 @@ export function videoClient(settings,signal){
         if(json)headers['Content-Type']='application/json';
         const response=await fetch(target.href,{signal,credentials:'omit',redirect:local&&native?'error':'follow',headers,
             ...(body?{method:'POST',body:json?JSON.stringify(body):body}:{})});
-        if(!response.ok)throw Error('Video HTTP '+response.status+L('. Проверь API, модель и допустимые параметры профиля.','. Check the API, model and profile parameters.'));
+        if(!response.ok){
+            const detail=videoError(await response.json().catch(()=>null),settings.apiKey);
+            const stage=target.pathname.endsWith('/videos/quote')?L('Расчёт','Quote'):body?'Video':L('Получение видео','Video fetch');
+            throw Error(stage+' HTTP '+response.status+'. '+(detail||L('Проверь API, модель и параметры.','Check the API, model and parameters.')));
+        }
         return response;
     }
-    return {request,google,v1,native};
+    return {request,google,v1,native,close,describe:data=>videoError(data,settings.apiKey)};
 }
 
 function parseModel(item,dedicated){
@@ -37,17 +51,25 @@ function parseModel(item,dedicated){
     const output=item.output_modalities||item.architecture?.output_modalities||item.outputModalities||[];
     const video=Array.isArray(output)&&output.find(m=>(m.type||m)==='video');
     if(!dedicated&&!video&&!/video/i.test(item.type||item.task||'')&&!looksLikeVideo(id))return;
-    const times=item.supported_durations||video?.supported_parameters?.duration?.values||[];
+    const params=video?.supported_parameters||{};
+    const times=item.supported_durations||params.duration?.values||[];
+    const operations=item.closerouter?.operations;
+    const modes=Array.isArray(operations)?operations:Object.entries(operations||{}).map(([name,value])=>({name,...value}));
+    const references=modes.filter(op=>[op,op?.name,op?.mode,op?.type,op?.operation].includes('references'));
+    const limits=references.map(op=>({
+        min:Number(op.min_images)||1,max:Number(op.max_images)||10,
+        durations:[op.durations,op.supported_durations,op.duration?.values,op.duration].find(Array.isArray)?.map(Number)||[]
+    }));
     // Frame roles describe frame_images, not the separate input_references API.
     const acceptsImages=item.input_modalities?.some?.(m=>(m.type||m)==='image');
-    const refs=item.references??item.supports_references??(acceptsImages===false?false:undefined);
+    const refs=modes.length?!!references.length:item.references??item.supports_references??(acceptsImages===false?false:undefined);
     return {id,durations:Array.isArray(times)?times.map(Number).filter(n=>Number.isInteger(n)&&n>0&&n<=600):[],
-        ...(typeof refs==='boolean'?{refs}:{}),router:dedicated,aspects:item.supported_aspect_ratios||[]};
+        ...(typeof refs==='boolean'?{refs}:{}),...(limits.length?{limits}:{}),router:dedicated,aspects:item.supported_aspect_ratios||params.aspect_ratio?.values||[]};
 }
 
 export async function videoCatalog(settings,signal){
-    const {google,v1,native}=videoClient(settings,signal);
-    const routes=native?[google+'models']:settings.apiType==='openrouter'?[v1+'videos/models']:
+    const {google,v1,native,close}=videoClient(settings,signal);
+    const routes=native?[google+'models']:(close||settings.apiType==='openrouter')?[v1+'videos/models']:
         [v1+'videos/models',v1+'models',...(settings.apiType==='gemini'?[google+'models']:[])];
     const lists=await Promise.allSettled(routes.map(async route=>{
         const items=[],seen=new Set();
@@ -117,13 +139,21 @@ export async function generateOtherVideo(client,prompt,signal,config,refs){
             else body.input_references=refs.map(ref=>({type:'image_url',image_url:{url:ref.image}}));
         }
     }
+    if(client.close){
+        // CloseRouter requires a quote for the exact same payload. Never retry a submission.
+        const quote=await (await request(v1+'videos/quote',body)).json();
+        const cost=quote?.max_cost_usd;
+        if(!['number','string'].includes(typeof cost)||!String(cost).trim()||!Number.isFinite(Number(cost))||Number(cost)<0)
+            throw Error(L('CloseRouter не вернул лимит стоимости. Запуск отменён.','No CloseRouter cost limit. Generation cancelled.'));
+        body.max_cost_usd=cost;
+    }
     const start=await request(v1+(grok?'videos/generations':'videos'),body);
     if(start.headers.get('content-type')?.startsWith('video/'))return mp4(start);
     let job=await start.json();
     const id=job.id||job.request_id||job.task_id;
     const poll=job.polling_url|| (id&&v1+'videos/'+encodeURIComponent(id));
     for(let i=0;i<100;i++){
-        if(['failed','error','cancelled','canceled','expired','rejected'].includes(job.status))throw Error('Video: '+job.status);
+        if(['failed','error','cancelled','canceled','expired','rejected'].includes(job.status))throw Error('Video: '+job.status+' '+client.describe(job));
         const data=job.b64_json||job.data?.[0]?.b64_json;
         if(data)return data;
         const src=job.unsigned_urls?.[0]||job.video?.url||job.data?.[0]?.url||job.output?.url||job.url;
