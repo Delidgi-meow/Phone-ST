@@ -22,7 +22,7 @@ export function videoClient(settings,signal){
     const prefix=close?base.origin:base.origin+base.pathname.replace(/\/$/,'').replace(/\/v1(beta)?$/,'');
     const google=prefix+(/(^|\.)rout\.my$/.test(base.hostname)&&!prefix.endsWith('/compatible')?'/compatible':'')+'/v1beta/';
     const v1=prefix+'/v1/';
-    async function request(url,body){
+    async function request(url,body,stageName){
         const target=new URL(url,base);
         const local=target.origin===base.origin;
         if(!local&&(body||target.protocol!=='https:'))throw Error('Invalid video URL');
@@ -37,8 +37,10 @@ export function videoClient(settings,signal){
             ...(body?{method:'POST',body:json?JSON.stringify(body):body}:{})});
         if(!response.ok){
             const detail=videoError(await response.json().catch(()=>null),settings.apiKey);
-            const stage=target.pathname.endsWith('/videos/quote')?L('Расчёт','Quote'):body?'Video':L('Получение видео','Video fetch');
-            throw Error(stage+' HTTP '+response.status+'. '+(detail||L('Проверь API, модель и параметры.','Check the API, model and parameters.')));
+            const stage=stageName||(target.pathname.endsWith('/videos/quote')?L('Расчёт','Quote'):body?L('Запуск видео','Video submission'):L('Получение видео','Video fetch'));
+            const error=Error(stage+' HTTP '+response.status+'. '+(detail||L('Сервис не указал причину.','No reason provided.')));
+            error.status=response.status;
+            throw error;
         }
         return response;
     }
@@ -133,6 +135,57 @@ export async function mp4(response){
     });
 }
 
+function explainUnsupported(error,config,body){
+    if(error.status!==404||!body.input_references?.length||!/not support|unsupported|doesn.t support|не поддерж/i.test(error.message))return;
+    const options=config.referenceModels.filter(id=>id!==body.model).slice(0,3);
+    const hint=options.length?L('В каталоге с референсами есть ','Models listing reference support include ')+options.join(', '):
+        L('Обнови список моделей и выбери вариант с пометкой «референсы» или смени маршрут в CloseRouter.','Refresh the model list and select a model marked “references” or change the CloseRouter route.');
+    throw Error(L('Маршрут CloseRouter для ','The CloseRouter route for ')+body.model+
+        L(' не поддерживает эту операцию с фото. ',' does not support this photo operation. ')+hint+' · '+error.message);
+}
+
+// Only the free quote may be retried. Never replace an identity reference with a frame.
+async function quoteCloseVideo(client,body,config,signal){
+    const candidates=[body];
+    if(body.input_references?.length&&body.model==='google/veo-3.1'){
+        const aspects=config.info?.aspects;
+        const durations=config.durations||[];
+        const add=(duration,aspect_ratio)=>{
+            if(duration===body.duration&&aspect_ratio===body.aspect_ratio)return;
+            if(aspects?.length&&!aspects.includes(aspect_ratio))return;
+            if(durations.length&&!durations.includes(duration))return;
+            if(config.info?.limits?.length&&!config.info.limits.some(row=>
+                (!row.durations.length||row.durations.includes(duration))&&
+                body.input_references.length>=row.min&&body.input_references.length<=row.max))return;
+            candidates.push({...body,duration,aspect_ratio});
+        };
+        add(8,body.aspect_ratio);
+        if(body.aspect_ratio!=='16:9')add(8,'16:9');
+    }
+    for(const candidate of candidates){
+        signal.throwIfAborted();
+        let quote;
+        try{
+            quote=await (await client.request(client.v1+'videos/quote',candidate)).json();
+        }catch(error){
+            explainUnsupported(error,config,body);
+            if(error.status!==404||!body.input_references)throw error;
+            if(candidate!==candidates.at(-1))continue;
+            const tried=candidates.map(c=>c.duration+L(' с ',' s ')+c.aspect_ratio).join(', ');
+            throw Error(error.message+' '+body.model+L(' · с референсом · ',' · with reference · ')+tried+
+                L('. Расчёт не получен. Видео не запускалось.','. No quote. Video not submitted.'));
+        }
+        const cost=quote?.max_cost_usd;
+        if(!['number','string'].includes(typeof cost)||!String(cost).trim()||!Number.isFinite(Number(cost))||Number(cost)<0)
+            throw Error(L('CloseRouter не вернул лимит стоимости. Запуск отменён.','No CloseRouter cost limit. Generation cancelled.'));
+        signal.throwIfAborted();
+        if(candidate!==body&&!window.confirm(body.model+' · '+candidate.duration+L(' с · ',' s · ')+candidate.aspect_ratio+
+            L(' · до $',' · up to $')+cost+L('\nСоздать видео с референсом с этими параметрами?','\nGenerate with the reference and these settings?')))
+            throw Error(L('Запуск отменён.','Generation cancelled.'));
+        return {...candidate,max_cost_usd:cost};
+    }
+}
+
 export async function generateOtherVideo(client,prompt,signal,config,refs){
     const {request,v1,google}=client;
     const {model,seconds,protocol,info}=config;
@@ -157,15 +210,14 @@ export async function generateOtherVideo(client,prompt,signal,config,refs){
             else body.input_references=refs.map(ref=>({type:'image_url',image_url:{url:ref.image}}));
         }
     }
-    if(client.close){
-        // CloseRouter requires a quote for the exact same payload. Never retry a submission.
-        const quote=await (await request(v1+'videos/quote',body)).json();
-        const cost=quote?.max_cost_usd;
-        if(!['number','string'].includes(typeof cost)||!String(cost).trim()||!Number.isFinite(Number(cost))||Number(cost)<0)
-            throw Error(L('CloseRouter не вернул лимит стоимости. Запуск отменён.','No CloseRouter cost limit. Generation cancelled.'));
-        body.max_cost_usd=cost;
+    if(client.close)body=await quoteCloseVideo(client,body,config,signal);
+    let start;
+    try{
+        start=await request(v1+(grok?'videos/generations':'videos'),body);
+    }catch(error){
+        if(client.close)explainUnsupported(error,config,body);
+        throw error;
     }
-    const start=await request(v1+(grok?'videos/generations':'videos'),body);
     if(start.headers.get('content-type')?.startsWith('video/'))return mp4(start);
     let job=await start.json();
     const id=job.id||job.request_id||job.task_id;
@@ -175,11 +227,11 @@ export async function generateOtherVideo(client,prompt,signal,config,refs){
         const data=job.b64_json||job.data?.[0]?.b64_json;
         if(data)return data;
         const src=job.unsigned_urls?.[0]||job.video?.url||job.data?.[0]?.url||job.output?.url||job.url;
-        if(src)return mp4(await request(src));
-        if(['completed','succeeded','done'].includes(job.status)&&id)return mp4(await request(v1+'videos/'+encodeURIComponent(id)+'/content'));
+        if(src)return mp4(await request(src,null,L('Скачивание','Download')));
+        if(['completed','succeeded','done'].includes(job.status)&&id)return mp4(await request(v1+'videos/'+encodeURIComponent(id)+'/content',null,L('Скачивание','Download')));
         if(!poll)throw Error(L('API не вернул видео или номер задачи.','API returned no video or job ID.'));
         await pause(signal);
-        job=await (await request(poll)).json();
+        job=await (await request(poll,null,L('Статус задачи','Job status'))).json();
     }
     throw Error(L('Время ожидания видео истекло.','Video generation timed out.'));
 }

@@ -36,7 +36,8 @@ export function videoConfig(settings,profiles){
         (protocol!=='veo'||(seconds===8&&model.split('/').at(-1)==='veo-3.1-generate-preview'));
     const refHint=canReference?(checkQuote?L('Поддержку референса проверит CloseRouter при расчёте.','CloseRouter will check reference support during the quote.'):''):limits&&!limits.length?L('Для этой длительности нет режима с референсом.','References unavailable for this duration.'):close?L('Для этой модели CloseRouter не указал режим references. Доступно создание без фото.','CloseRouter lists no references mode for this model. Generate without a photo.'):protocol==='veo'?L('Для референса выбери Veo 3.1 Generate Preview на 8 с или Gemini Omni.','For references choose Veo 3.1 Generate Preview at 8 s or Gemini Omni.'):
         L('Этот режим работает без фото. Первый кадр не задаётся.','This mode is text-only. No first frame will be set.');
-    return {profile,models,model,seconds,durations,protocol,info,limits,canReference,refHint};
+    const referenceModels=close?catalog.filter(row=>row.refs===true).map(row=>row.id):[];
+    return {profile,models,model,referenceModels,seconds,durations,protocol,info,limits,canReference,refHint};
 }
 
 export function bindVideoSettings(panel,settings,profiles,save,load){
@@ -53,7 +54,7 @@ export function bindVideoSettings(panel,settings,profiles,save,load){
         profile.disabled=!options.length;
         model.disabled=!config||!!active;
         button.disabled=!config||!!active;
-        model.replaceChildren(...(config?[...new Set([...config.models,config.model])]:[]).map(id=>new Option(id,id)));
+        model.replaceChildren(...(config?[...new Set([...config.models,config.model])]:[]).map(id=>new Option(id+(config.referenceModels.includes(id)?L(" · референсы"," · references"):""),id)));
         if(config)model.value=config.model;
         model.add(new Option(L('Другой ID…','Custom ID…'),'__custom'));
         custom.hidden=true;
