@@ -54,17 +54,35 @@ function parseModel(item,dedicated){
     const params=video?.supported_parameters||{};
     const times=item.supported_durations||params.duration?.values||[];
     const operations=item.closerouter?.operations;
-    const modes=Array.isArray(operations)?operations:Object.entries(operations||{}).map(([name,value])=>({name,...value}));
-    const references=modes.filter(op=>[op,op?.name,op?.mode,op?.type,op?.operation].includes('references'));
+    // Some catalogs group modes under generate or under individual routes.
+    const references=[];
+    const isReference=value=>typeof value==='string'&&/^(references?|reference[-_]to[-_]video|reference_2_video)$/i.test(value);
+    function collectModes(value,parent={}){
+        if(Array.isArray(value)){for(const entry of value)collectModes(entry,parent);return;}
+        if(isReference(value)){references.push(parent);return;}
+        if(!value||typeof value!=='object')return;
+        const mode={...parent,...value};
+        if([value.name,value.mode,value.type,value.operation,value.id].some(isReference))references.push(mode);
+        for(const [key,child] of Object.entries(value)){
+            if(isReference(key)&&child){
+                for(const entry of Array.isArray(child)?child:[child])references.push({...mode,...entry});
+            }else if(['modes','operations','routes','options','generate','generationType','selectors','rates','supported_modes'].includes(key)){
+                collectModes(child,mode);
+            }
+        }
+    }
+    collectModes(operations);
     const limits=references.map(op=>({
         min:Number(op.min_images)||1,max:Number(op.max_images)||10,
         durations:[op.durations,op.supported_durations,op.duration?.values,op.duration].find(Array.isArray)?.map(Number)||[]
     }));
     // Frame roles describe frame_images, not the separate input_references API.
     const acceptsImages=item.input_modalities?.some?.(m=>(m.type||m)==='image');
-    const refs=modes.length?!!references.length:item.references??item.supports_references??(acceptsImages===false?false:undefined);
+    const explicit=item.supports_references??item.references;
+    const refs=references.length?true:explicit??
+        (acceptsImages===false||operations&&acceptsImages!==true?false:undefined);
     return {id,durations:Array.isArray(times)?times.map(Number).filter(n=>Number.isInteger(n)&&n>0&&n<=600):[],
-        ...(typeof refs==='boolean'?{refs}:{}),...(limits.length?{limits}:{}),router:dedicated,aspects:item.supported_aspect_ratios||params.aspect_ratio?.values||[]};
+        ...(explicit===false?{referenceDenied:true}:{}),...(typeof refs==='boolean'?{refs}:{}),...(limits.length?{limits}:{}),router:dedicated,aspects:item.supported_aspect_ratios||params.aspect_ratio?.values||[]};
 }
 
 export async function videoCatalog(settings,signal){
