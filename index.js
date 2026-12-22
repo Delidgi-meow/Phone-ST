@@ -7,7 +7,8 @@ import { eventSource, event_types, saveSettingsDebounced, saveChatConditional } 
 import { getSettings, getMeta, GP_VERSION, invalidateChatCache, factoryReset, wipePhoneTraces, captureRoleplayOutgoing, setPhoneQuietMode } from './state.js';
 import { updatePhoneInjection } from './prompts.js';
 import { isBatchSms, initUI, checkNewIncoming, resetIncomingCounters, updateFabBadge, requestPhoneRefresh as render, isPhoneOpen, closePhone, applySkin, applyWallpaper, applyChatHiding, toast, notifyBankReminders, notifyDeliveries, deliverScamSms } from './ui.js';
-import { harvestSocialTags, setUserHandle, getUserHandle, listIigProfiles, listIigStyles, listImageBuckets, currentExtModel, stripFakeJournal } from './social.js';
+import { bindVideoSettings } from './video-settings.js';
+import { circleProfiles, harvestSocialTags, setUserHandle, getUserHandle, listIigProfiles, listIigStyles, listImageBuckets, currentExtModel, stripFakeJournal } from './social.js';
 import { harvestBankTags } from './bank.js';
 import { harvestPlanTags } from './plans.js';
 import { harvestPhoneCalls, getCalls, endPhoneCall } from './calls.js';
@@ -102,6 +103,15 @@ function setupSettingsPanel() {
             </div>
         </details>
 
+        <details class="gp-settings-group" data-video-settings>
+            <summary><i class="fa-solid fa-video"></i><span><b>Генерация видео</b><small>Кружочки в переписке</small></span><i class="fa-solid fa-chevron-down gp-settings-chevron"></i></summary>
+            <div class="gp-settings-group-body gp-settings-grid">
+                <label class="gp-settings-field gp-settings-wide"><span>Профиль для видео</span><select id="gp-video-profile" class="text_pole"></select></label>
+                <label class="gp-settings-field gp-settings-wide"><span>Модель видео</span><select id="gp-video-model" class="text_pole"></select></label>
+                <label class="gp-settings-field gp-settings-wide"><span>Длительность видео</span><select id="gp-video-seconds" class="text_pole"></select><small data-video-hint></small></label>
+            </div>
+        </details>
+
         <details class="gp-settings-group" data-settings-behavior>
             <summary><i class="fa-solid fa-sliders"></i><span><b>Поведение</b><small>Журнал, инжект и плавающая кнопка</small></span><i class="fa-solid fa-chevron-down gp-settings-chevron"></i></summary>
             <div class="gp-settings-group-body">
@@ -126,6 +136,7 @@ function setupSettingsPanel() {
     </div>
 </div>`;
     const holder=document.createElement('div');holder.innerHTML=html;
+    const refreshVideo=bindVideoSettings(holder.firstElementChild,s,circleProfiles,saveSettingsDebounced);
     registerPhoneSettings(holder.firstElementChild);
     // Значения назначаются как свойства DOM, не интерполируются в HTML:
     // кавычки и </textarea> в пользовательских промптах/CSS безопасны.
@@ -149,6 +160,7 @@ function setupSettingsPanel() {
         sel.val(s.imageCfgKey || '');
         sel.off('change.gp').on('change.gp', function () {
             getSettings().imageCfgKey = String($(this).val() || '');
+            s.videoProfileId=null;s.videoModel='';refreshVideo();
             $('#gp-imgmodels').empty();   // модели и профили относятся к прежнему расширению
             // Профили и стили принадлежат прежнему расширению — сбрасываем,
             // иначе телефон рисовал бы чужими настройками

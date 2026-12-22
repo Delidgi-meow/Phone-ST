@@ -126,3 +126,16 @@ export function bindCircles(host){
         catch{button.textContent='⚠';button.title='MP4 / WebM';}
     });
 }
+
+// Keep the original container and all tracks. Never draw video to canvas here.
+export async function originalVideoUrl(src){
+    const response=await fetch(src);
+    if(!response.ok)throw new Error('Video HTTP '+response.status);
+    const blob=await response.blob();
+    if(!blob.size||blob.type.startsWith('text/'))throw new Error('Empty or invalid video');
+    const mime=/\.webm(?:[?#]|$)/i.test(src)?'video/webm':
+        /\.mov(?:[?#]|$)/i.test(src)?'video/quicktime':
+        /\.mp4(?:[?#]|$)/i.test(src)?'video/mp4':blob.type.split(';')[0];
+    if(!mime.startsWith('video/'))throw new Error('Invalid video MIME');
+    return readData(blob.slice(0,blob.size,mime));
+}

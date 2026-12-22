@@ -2580,12 +2580,13 @@ async function doRegen(key) {
     typingKey = key;
     render();
     try {
-        const images=[];
+        const images=[],circles=[];
         const lastBatch=messages.at(-1)?.batchId;
         for(let i=messages.length-1;i>=0&&messages[i].dir==='out'&&messages[i].batchId===lastBatch;i--){
             if(messages[i].img)images.unshift(messages[i].img);
+            if(messages[i].mediaKind==='circle'&&messages[i].img)circles.unshift(messages[i].img);
         }
-        const reply = await generatePrivateSmsReply({ image:images.length?images:null, threadKey:key, contactName:thread.originalName || thread.name,
+        const reply = await generatePrivateSmsReply({ circles,image:images.length?images:null, threadKey:key, contactName:thread.originalName || thread.name,
             isGroup:thread.isGroup, members:thread.members || [], messages, regenerate:batch.length > 0 });
         if (getMeta() !== owner || !phoneActivityAllowed(version)) return;
         const tags = privateSmsReplyTags(thread, reply);
@@ -6847,6 +6848,7 @@ async function doSend(key,opts={}) {
     if(input)input.value='';setSmsAttachment(key,null);_smsDraftVoice=false;clearDraft('gp-input');
     const target=getThread(key),batchId=Date.now().toString(36);
     const queue=smsQueue(key),items=takeSmsQueue(key),images=items.map(item=>item.attachment?.image).filter(Boolean);
+    const circles=items.filter(item=>item.attachment?.mediaKind==='circle').map(item=>item.attachment.image);
     batchSending=true;
     const button=document.getElementById('gp-send');
     if(button)button.disabled=true;
@@ -6860,9 +6862,9 @@ async function doSend(key,opts={}) {
         sending=true;typingKey=key;applyChatHiding();render();updatePhoneInjection();
         const thread=getThread(key);if(!thread)return;
         const name=thread.originalName||thread.name||key;
-        const reply=await generatePrivateSmsReply({threadKey:key,contactName:name,isGroup:!!thread.isGroup,members:thread.members||[],image:images.length?images:null});
+        const reply=await generatePrivateSmsReply({threadKey:key,contactName:name,isGroup:!!thread.isGroup,members:thread.members||[],circles,image:images.length?images:null});
         if(getMeta()===owner&&phoneActivityAllowed(version))await insertGhostReply(name,privateSmsReplyTags(thread,reply));
-    }catch(error){console.warn('[GlassPhone] SMS batch:',error);if(getMeta()===owner)toast('Серия отправлена, но ответ не получен — нажми перегенерацию','fa-circle-exclamation');}
+    }catch(error){console.warn('[GlassPhone] SMS batch:',error);if(getMeta()===owner)toast(circles.some(isVideoMedia)?'Нет ответа на кружок. Проверь поддержку видео и размер файла в профиле СМС.':'Серия отправлена, но ответ не получен — нажми перегенерацию','fa-circle-exclamation');}
     finally{batchSending=false;sending=false;typingKey=null;render();updateFabBadge();applyChatHiding();}
 }
 
@@ -6949,7 +6951,7 @@ async function sendSmsSingle(key, opts = {}) {
         updatePhoneInjection();
         const thread = getThread(key) || t || {key,name,originalName:name,isGroup,members:[]};
         const reply = await generatePrivateSmsReply({threadKey:key, contactName:name, isGroup,
-            members:thread.members || [], image:draftImg});
+            members:thread.members || [], circles:attachment?.mediaKind==='circle'?[draftImg]:[],image:draftImg});
         if (getMeta() !== owner || !phoneActivityAllowed(activityVersion)) return;
         if (draftImg && reply.desc && outgoing) {
             outgoing.mes = outgoing.mes.replace(photoTok, `${photoTok.slice(0,-1)}: ${reply.desc}*`);

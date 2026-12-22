@@ -16,7 +16,7 @@ import { cleanContactName, contactNameKey, redirectedContactKey, resolveIdentity
 export const EXT_NAME = 'glassphone';
 // Версия для сверки инстансов (ПК ↔ айфон): видна в настройках и в консоли.
 // БАМПАТЬ при каждом коммите вместе с manifest.json!
-export const GP_VERSION = '2.58.42';
+export const GP_VERSION = '2.58.43';
 const META_KEY = 'glassphone';
 
 // ── Глобальные настройки ──
@@ -69,6 +69,9 @@ const defaultSettings = () => ({
     // ('' = активный профиль основного чата). Профили живут в
     // Профили живут в настройках самого картинко-расширения (connectionProfiles)
     imageGenProfileId: '',
+    videoProfileId: null,
+    videoModel: '',
+    videoSeconds: 4,
     // Стиль картинко-расширения ТОЛЬКО для телефона ('' = активный стиль).
     // Стили у новорака ГЛОБАЛЬНЫЕ (не входят в профиль подключения) — поэтому
     // телефону нужен свой выбор: на другой модели нужен другой стиль

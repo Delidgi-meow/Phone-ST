@@ -2,7 +2,7 @@ import { saveBase64AsFile } from '../../../utils.js';
 import { lang } from './i18n.js';
 const L=(ru,en)=>lang()==='en'?en:ru;
 
-async function veo(settings,endpoint,prompt,signal){
+async function veo(settings,endpoint,prompt,signal,config){
     if(!settings.apiKey||!endpoint||settings.rawEndpoint)
         throw new Error(L('Для Veo нужен профиль Gemini с базовым адресом API и ключом.','Veo requires a Gemini API base URL and key.'));
     const base=new URL(endpoint);
@@ -19,10 +19,11 @@ async function veo(settings,endpoint,prompt,signal){
         if(!response.ok)throw new Error('Veo HTTP '+response.status+L('. Проверь поддержку видео и доступ к модели в профиле.','. Check video support and model access in your profile.'));
         return response;
     };
-    const selected=String(settings.model||'').replace(/^models\//,'');
-    const model=/^([\w.-]+\/)?veo-[\w.-]+$/.test(selected)?selected:'veo-3.1-fast-generate-preview';
+    const selected=String(config.model||'').replace(/^models\//,'');
+    if(!/^([\w.-]+\/)?veo-[\w.-]+$/.test(selected))throw new Error('Invalid Veo model');
+    const model=selected;
     const job=await (await request(api+'models/'+model+':predictLongRunning',{
-        instances:[{prompt}],parameters:{durationSeconds:4,aspectRatio:'9:16',sampleCount:1}
+        instances:[{prompt}],parameters:{durationSeconds:config.seconds,aspectRatio:'9:16',sampleCount:1}
     })).json();
     if(typeof job.name!=='string'||!/^[a-zA-Z0-9_./-]+$/.test(job.name)||job.name.includes('..'))throw new Error(L('Профиль не вернул задачу Veo.','No Veo operation returned.'));
     for(let i=0;i<100;i++){
@@ -51,19 +52,19 @@ async function veo(settings,endpoint,prompt,signal){
     throw new Error(L('Время ожидания видео истекло.','Video generation timed out.'));
 }
 
-export async function makeCircle(mod,settings,description,signal){
+export async function makeCircle(mod,settings,description,signal,config){
     const prompt='Short video message. Keep the action centered inside the middle square for a circular crop. No borders or phone UI. '+description;
     let data;
     if(settings.apiType==='naistera'&&mod?.folder&&!mod.builtin){
         const {resolveActiveProvider}=await import('/scripts/extensions/third-party/'+mod.folder+'/src/providers.js');
         signal.throwIfAborted();
         const result=await resolveActiveProvider(settings).generate({prompt,style:'',options:{
-            providerSettings:settings,videoTestMode:true,videoEveryN:1,aspectRatio:'9:16',signal
+            providerSettings:settings,model:config.model,videoTestMode:true,videoEveryN:1,aspectRatio:'9:16',signal
         }});
         data=/^data:video\/mp4;base64,(.+)$/.exec(result?.dataUrl||'')?.[1];
     }else if(settings.apiType==='gemini'||(settings.apiType==='openai'&&/(gemini|veo-)/i.test(settings.model))){
         const endpoint=mod?.settings?.getEffectiveEndpoint?.(settings)||settings.endpoint;
-        data=await veo(settings,endpoint,prompt,signal);
+        data=await veo(settings,endpoint,prompt,signal,config);
     }else throw new Error(L('Выбери профиль Gemini с поддержкой Veo или Naistera в картинко-расширении.','Select a Veo-compatible Gemini or Naistera image profile.'));
     signal.throwIfAborted();
     if(typeof data!=='string'||!data||data.length>69905068)throw new Error(L('Провайдер не вернул MP4 до 50 МБ.','Provider did not return an MP4 up to 50 MB.'));

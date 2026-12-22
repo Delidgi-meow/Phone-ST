@@ -3,8 +3,9 @@ import { prepareStickerImageSettings } from './sticker-image-settings.js';
 import { applyBotSmsReactions } from './sms-bot-reactions.js';
 import { SMS_REACTIONS } from './sms-reactions.js';
 import { stampPhoneText } from './phone-clock.js';
+import { videoConfig } from './video-settings.js';
 import { makeCircle } from './circle-video.js';
-import { phoneMediaVisionData, phoneMediaVisionBatch, isVideoMedia, isGifMedia } from './phone-media.js';
+import { originalVideoUrl, phoneMediaVisionData, phoneMediaVisionBatch, isVideoMedia, isGifMedia } from './phone-media.js';
 import { getRpNow, realToRpDate, rpElapsedMs, phoneRecordElapsedMs } from './state.js';
 import { directConversationMedia, directReplyRoleError } from './direct-context.js';
 import { smsConversationHistory, SMS_CONTINUITY } from './sms-context.js';
@@ -1064,7 +1065,7 @@ async function currentApiRequest(messages, maxTokens = 1024, requireComplete = f
         const oai = ctx.chatCompletionSettings || {};
         let model = '';
         try {
-            const oaiMod = await import('../../../openai.js');
+            const oaiMod = ctx.getChatCompletionModel ? ctx : await import('../../../openai.js');
             if (typeof oaiMod.getChatCompletionModel === 'function') model = oaiMod.getChatCompletionModel();
         } catch (e) { /* ignore */ }
         if (!model) model = oai.custom_model || oai.openai_model || '';
@@ -1096,6 +1097,33 @@ async function currentApiRequest(messages, maxTokens = 1024, requireComplete = f
     }
 }
 
+function geminiSmsConnection(){
+    const profileId=getSettings().socialProfileId;
+    if(profileId){
+        const profile=profileInfo(profileId)?.profile;
+        return !!profile&&(/gemini/i.test(profile.model)||/^(makersuite|vertexai|google|gemini)$/i.test(profile.api));
+    }
+    const ctx=SillyTavern.getContext(),settings=ctx.chatCompletionSettings||{};
+    const source=settings.chat_completion_source;
+    if(ctx.mainApi!=='openai')return false;
+    if(['makersuite','vertexai'].includes(source))return true;
+    return /gemini/i.test(ctx.getChatCompletionModel?.()||settings[source+'_model']||settings.model||'');
+}
+
+async function circleRequestParts(images,circles){
+    const parts=[{type:'text',text:'Attachments follow in message order. Video messages include the original file. Respond to the action and audible speech or sounds if present. Never invent unheard dialogue. GIFs are sampled silently.'}];
+    for(const src of images){
+        if(circles.includes(src)&&isVideoMedia(src)){
+            parts.push({type:'video_url',video_url:{url:await originalVideoUrl(src)}});
+        }else{
+            const url=await toDataUrl(src);
+            if(!url)throw new Error('Не удалось прочитать вложение');
+            parts.push({type:'image_url',image_url:{url,detail:'auto'}});
+        }
+    }
+    return parts;
+}
+
 function attachImageToMessages(messages, dataUrl) {
     const out = messages.map(m => ({ ...m }));
     const userIndex = out.findIndex(m => m?.role === 'user');
@@ -1104,7 +1132,7 @@ function attachImageToMessages(messages, dataUrl) {
     const textPart = Array.isArray(original)
         ? original.filter(x => x?.type === 'text')
         : [{ type: 'text', text: String(original ?? '') }];
-    out[userIndex].content = [
+    out[userIndex].content = Array.isArray(dataUrl)?[...textPart,...dataUrl]:[
         ...textPart,
         { type: 'text', text: 'VISUAL INPUT: Tiles labeled Attachment N are separate attachments in message order. Inside a video/GIF tile, time/frame labels identify chronological samples of that same media, not simultaneous people. Labels are sampling metadata, not text in the original media. Only describe visible sampled frames. Audio is not supplied; never invent speech, music or unseen motion.' },
         { type: 'image_url', image_url: { url: dataUrl, detail: 'auto' } },
@@ -1263,7 +1291,7 @@ function socialTokenLimit(requested = 1024) {
     return configured ? Math.min(taskLimit, configured) : taskLimit;
 }
 
-async function socialGen(prompt, { maxTokens = 1024, image = null, prefill = '', app = null, calendarTask = false, setupTask = false, requireComplete = false } = {}) {
+async function socialGen(prompt, { maxTokens = 1024, image = null, nativeCircles = null, prefill = '', app = null, calendarTask = false, setupTask = false, requireComplete = false } = {}) {
     const st = getSettings();
     const activityVersion = st.phoneActivityVersion;
     const checkActivity = () => {
@@ -1291,11 +1319,23 @@ async function socialGen(prompt, { maxTokens = 1024, image = null, prefill = '',
         return normalizePhoneResult(prefill + out);
     };
 
+    let videoParts=null;
+    if(nativeCircles?.length){
+        try{
+            videoParts=await circleRequestParts([image].flat(),nativeCircles);
+            checkActivity();
+            logReq('Gemini · кружок','Исходное видео с доступными звуковыми дорожками · '+nativeCircles.length);
+        }catch(error){
+            logFail('Кружок для Gemini',error.message);
+            throw error;
+        }
+    }
+
     // Путь 1: отдельный профиль подключения (изоляция + вижн)
     if (profileId) {
         let requestMessages = messages;
         if (image) {
-            const dataUrl = await toDataUrl(image);
+            const dataUrl = videoParts||await toDataUrl(image);
             if (dataUrl) {
                 requestMessages = attachImageToMessages(messages, dataUrl);
             } else {
@@ -1304,7 +1344,7 @@ async function socialGen(prompt, { maxTokens = 1024, image = null, prefill = '',
         }
         try {
             const built = profileInfo(profileId);
-            logReq('запрос (профиль)', `${built?.info || profileId} · ${String(prompt).length} симв.${image ? ' + фото' : ''}${usePrefill ? ' · assistant-prefill' : ''}${useFigureSpaces ? ' · U+2007' : ''} · max ${maxTokens}`);
+            logReq('запрос (профиль)', `${built?.info || profileId} · ${String(prompt).length} симв.${videoParts?' + видео':image ? ' + фото' : ''}${usePrefill ? ' · assistant-prefill' : ''}${useFigureSpaces ? ' · U+2007' : ''} · max ${maxTokens}`);
             checkActivity();
             const res = await profileRequest(profileId, requestMessages, maxTokens, requireComplete);
             logOk('ответ (профиль)', `${String(res.content || '').length} симв.`);
@@ -1324,7 +1364,8 @@ async function socialGen(prompt, { maxTokens = 1024, image = null, prefill = '',
                 _noPrefill.add(profileId || '(current)');
                 try {
                     let content = fallbackPrompt;
-                    if (image) {
+                    if(videoParts)content=[{type:'text',text:fallbackPrompt},...videoParts];
+                    else if (image) {
                         const dataUrl = await toDataUrl(image);
                         if (dataUrl) content = [{ type: 'text', text: fallbackPrompt }, { type: 'image_url', image_url: { url: dataUrl, detail: 'auto' } }];
                     }
@@ -1358,7 +1399,13 @@ async function socialGen(prompt, { maxTokens = 1024, image = null, prefill = '',
     // Путь 2: есть картинка, профиля нет → прямой мультимодальный запрос текущим API
     if (image) {
         checkActivity();
-        const vis = await currentApiVision(messages, image, maxTokens, checkActivity);
+        const vis = videoParts
+            ? await currentApiRequest(attachImageToMessages(messages,videoParts),maxTokens)
+            : await currentApiVision(messages, image, maxTokens, checkActivity);
+        if(videoParts&&vis===null){
+            logFail('Gemini · кружок','Нет ответа на запрос с исходным видео');
+            throw new Error('Gemini не ответил на запрос с видео');
+        }
         if (vis !== null) return finish(vis);
         throw new Error('Вижн-запрос не прошёл. Проверь, поддерживает ли выбранная модель картинки, или добавь описание медиа.');
     }
@@ -1507,12 +1554,13 @@ export async function generateGroupPhotoReplies(thread, event, image) {
     }).slice(0, 3) };
 }
 
-export async function generatePrivateSmsReply({ threadKey, contactName, isGroup = false, members = [], messages, image = null, regenerate = false }) {
+export async function generatePrivateSmsReply({ threadKey, contactName, isGroup = false, members = [], messages, image = null, circles = [], regenerate = false }) {
     requirePhoneApp(phoneAppForThread(threadKey || contactName));
     if (!phoneActivityAllowed()) throw Object.assign(new Error('Входящие отключены'), { name: 'AbortError' });
     const owner = getMeta();
     const activityVersion = getSettings().phoneActivityVersion;
     const thread = getThread(threadKey || contactName);
+    const nativeCircles=geminiSmsConnection()?circles.filter(isVideoMedia):[];
     const reactionTarget=(messages||thread?.messages||[]).findLast(m=>m.dir==='out');
     const turns = smsConversationHistory(messages || thread?.messages, { user: getUserName(), peer: contactName });
     const header = await buildPhoneConversationContext({key:threadKey || contactName,name:thread?.name || contactName,originalName:contactName},
@@ -1523,15 +1571,15 @@ OWN SMS HISTORY (chronological; this is the only private conversation available)
 If a record has accountActor, that person physically sent it using the user's account. Do not attribute their choices to the persona. The recipient knows this only if disclosed or observable.
 ${SMS_CONTINUITY}
 These app messages supplement the roleplay history above. Remember this participant's own story scenes and established relationship when answering. Forwarded messages disclose ONLY the excerpts in "shared.messages". Do not assume omitted lines, quote unshared wording, or read the source conversation. A plausible inference must remain an inference. Background story guides the author; each speaker only knows what they witnessed or were told.
-${image ? 'Current media is ATTACHED. Video circles and GIFs may be represented by ordered still frames without sound. Describe visible contents in "photo_description" and react to what you see.' : 'No current photo is attached. Keep "photo_description" empty; do not invent its contents.'}
+${nativeCircles.length?'Original videos are attached. Watch and listen to the video messages, including any audible speech. Describe them in "photo_description".':image ? 'Current media is ATTACHED. Video circles and GIFs may be represented by ordered still frames without sound. Describe visible contents in "photo_description" and react to what you see.' : 'No current photo is attached. Keep "photo_description" empty; do not invent its contents.'}
 Write 1-5 natural short messages to the latest user entry, without narration, user actions, HTML or phone tags. ${isGroup ? 'Only established listed group members may reply; "from" is the member name.' : `Every reply has "from":${JSON.stringify(contactName)}.`} If unavailable or unwilling, return "replies":[]. Voice entries are transcripts the speaker hears.
-When asked for a short video message (кружок), you may send "circle":"brief visual description of the subject, appearance, surroundings and movement" instead of photo. Do not mix with other attachments. Video frames convey no audio.
+When asked for a short video message (кружок), you may send "circle":"brief visual description of the subject, appearance, surroundings and movement" instead of photo. Do not mix with other attachments.
 Optional "voice":true marks a spoken transcript; "photo":"visible scene" describes an MMS the speaker actually sends. Optional "forward":{"app":"msg","messages":[{"author":"original speaker","text":"shared line"}]} may share excerpts from the replying character's own correspondence, consistent with established events. It never grants access to another phone.
 ${regenerate ? 'This replaces wording of an existing reply. Do not repeat or create financial/calendar actions.' : privateBankPrompt(isGroup ? 'the named sender of each reply (an established group member)' : contactName) + (isPhoneAppInstalled('bank') ? ' Put payments in that sender\'s reply object.' : '') + (isPhoneAppInstalled('calendar') ? ' Optional "plans" in that reply records only a newly confirmed agreement from this conversation: {"date":"DD.MM.YYYY","time":"HH:MM","text":"specific plan","who":"user|char|both"}. To explicitly cancel/complete/reschedule a plan already discussed here, use its exact text with "status":"cancelled|done|open" and date/time when known. Suggestions and time passing are not completion; never invent user actions or repeat recorded plans.' : '')}
 ${uiLangLine()}
 Return JSON only: {"photo_description":"","replies":[{"from":"canonical sender","text":"message"${isPhoneAppInstalled('bank')?',"bank":[]':''}${isPhoneAppInstalled('calendar')?',"plans":[]':''}}]}.`;
     const stickerIds=(owner.stickers||[]).slice(0,12).map(item=>({id:item.id,description:item.description,caption:item.caption}));
-    const raw = await socialGen(prompt+'\nOptional reaction on the latest USER SMS: each reply may include reaction with one of '+SMS_REACTIONS.map(r=>r.emoji).join(' ') +'. Use it only when emotionally appropriate to that specific user message, not automatically; omit otherwise. Never react to your own messages.\n'+CHAT_MEDIA_DIRECTIVE+'\nSaved stickers: '+JSON.stringify(stickerIds), { app: phoneAppForThread(threadKey || contactName), maxTokens: 2200, image, prefill: '{"photo_description":"' });
+    const raw = await socialGen(prompt+'\nOptional reaction on the latest USER SMS: each reply may include reaction with one of '+SMS_REACTIONS.map(r=>r.emoji).join(' ') +'. Use it only when emotionally appropriate to that specific user message, not automatically; omit otherwise. Never react to your own messages.\n'+CHAT_MEDIA_DIRECTIVE+'\nSaved stickers: '+JSON.stringify(stickerIds), { app: phoneAppForThread(threadKey || contactName), maxTokens: 2200, image, nativeCircles, prefill: '{"photo_description":"' });
     if (getMeta() !== owner || !phoneActivityAllowed(activityVersion)) throw Object.assign(new Error('Запрос отменён'), { name: 'AbortError' });
     const obj = parseJsonObject(raw);
     if (!obj || !Array.isArray(obj.replies)) throw new Error('Не удалось прочитать ответ SMS');
@@ -3049,11 +3097,18 @@ export function circleProfiles(){
         ['gemini','naistera'].includes(p.apiType)||p.apiType==='openai'&&/gemini|veo-/i.test(p.model)
     )).map(p=>({
         id:p===settings?'':p.id,
+        naistera:p.apiType==='naistera',
+        defaultModel:p.apiType==='naistera'?p.naisteraModel:(/^(?:[\w.-]+\/)?veo-/.test(p.model)?p.model:''),
         label:(p.apiType==='naistera'?'Naistera':'Gemini / Veo')+(p===settings?'':' · '+(p.name||p.id))
     })).sort((a,b)=>Number(b.id===selected)-Number(a.id===selected)||Number(b.label.startsWith('Gemini'))-Number(a.label.startsWith('Gemini')));
 }
 
-export async function generateCircle(description,key,profileId){
+export function currentVideoConfig(){return videoConfig(getSettings(),circleProfiles());}
+
+export async function generateCircle(description,key){
+    const config=currentVideoConfig();
+    if(!config)throw new Error('Выбери профиль в настройках генерации видео');
+    const profileId=config.profile.id;
     const owner=getMeta(),ctl=new AbortController();
     _imgAborts.get(key)?.abort();
     _imgAborts.set(key,ctl);
@@ -3066,7 +3121,7 @@ export async function generateCircle(description,key,profileId){
         if(profile)Object.assign(settings,profile,{apiKey:profile.apiKey||'',endpoint:profile.endpoint||''});
         ctl.signal.throwIfAborted();
         if(getMeta()!==owner)throw new ImageGenCancelled();
-        const src=await makeCircle(mod,settings,description,ctl.signal);
+        const src=await makeCircle(mod,settings,description,ctl.signal,config);
         ctl.signal.throwIfAborted();
         if(getMeta()!==owner)throw new ImageGenCancelled();
         return src;
