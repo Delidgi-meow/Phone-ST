@@ -6,7 +6,7 @@ import { bindPhoneViewport } from './phone-viewport.js';
 import { stampPhoneText, phoneEventTime, phoneTimeTag } from './phone-clock.js';
 import { smsQueue, enqueueSms, takeSmsQueue } from './sms-batch.js';
 import { smsReactions, preserveSmsMedia, appleReaction } from './sms-reactions.js';
-import { circleHtml, bindCircles, uploadPhoneMedia, phoneMediaHtml, isVideoMedia } from './phone-media.js';
+import { circleHtml, bindCircles, uploadPhoneMedia, phoneMediaHtml, isGifMedia, isVideoMedia } from './phone-media.js';
 import { chatMediaKey } from './chat-media.js';
 import { getRpNow, realToRpDate, phoneRecordElapsedMs } from './state.js';
 import { cancelPhoneImageGenerations } from './social.js';
@@ -2113,11 +2113,22 @@ async function rewriteSmsTag(m, t, mutate) {
             if (m.img) j.img = m.img;
             if (m.shot) j.shot = m.shot;
         }
+        const originalPhoto=j.photo;
         preserveSmsMedia(j,m);
         mutate(j);
         const kind = m.dir === 'out' ? 'out' : 'sms';
         if (!replacePhoneMessageTag(chatMsg, tag, `<!--tel:${kind}:${JSON.stringify(j)}-->`)) return false;
         m.tagText=`<!--tel:${kind}:${JSON.stringify(j)}-->`;m.tagStart=start;m.tagEnd=start+m.tagText.length;
+        if(kind==='out'&&j.mediaKind==='circle'&&j.photo&&j.photo!==originalPhoto){
+            const prefix=sourceText.slice(end).match(/^\n\[[^\n]+?\] \*(кружок|video message)(?=[:*])/i)?.[0];
+            if(prefix){
+                const previous=smsMediaDescription(originalPhoto);
+                const before=previous&&!/^(gif|video)$/i.test(previous)?': '+previous+'*':'*';
+                const next=m.tagText+prefix+': '+smsMediaDescription(j.photo)+'*';
+                if(replacePhoneMessageTag(chatMsg,m.tagText+prefix+before,next)||replacePhoneMessageTag(chatMsg,m.tagText+prefix+'*',next))
+                    ctx.updateMessageBlock?.(m.idx,chatMsg);
+            }
+        }
         const cached=getMeta().generatedChatMedia;
         const oldKey=chatMediaKey(m.idx,tag),newKey=chatMediaKey(m.idx,`<!--tel:${kind}:${JSON.stringify(j)}-->`);
         if(cached?.[oldKey]&&oldKey!==newKey){cached[newKey]={...cached[oldKey],...(j.img?{img:j.img}:{})};delete cached[oldKey];saveMeta();}
@@ -2484,7 +2495,7 @@ function renderThread(screen) {
                 const saved=await rewriteSmsTag(m,t,j=>{j.img=image;j.photo=description;});
                 if(!saved)toast('Сообщение не найдено');
                 render();
-            }},true);
+            }},isGifMedia(m.img)?'gif':true);
             return;
         }
         if (!_imgGenReady) {
@@ -6835,6 +6846,30 @@ let pendingHostSms=null;
 export function isBatchSms(index){
     return !!pendingHostSms && pendingHostSms.owner===getMeta() && pendingHostSms.message===SillyTavern.getContext().chat[index]?.mes;
 }
+function smsMediaDescription(value){
+    return typeof value==='string'?value.replace(/<[^>]*>/g,'').replace(/-->/g,'').replace(/\s+/g,' ').trim().slice(0,3000):'';
+}
+async function saveSmsDescriptions(records,reply){
+    let changed=false;
+    const descriptions=records.length===1?[reply.desc||reply.descriptions?.[0]]:reply.descriptions;
+    if(descriptions?.length!==records.length)return;
+    for(const [index,{outgoing,visible,photoTok,photoLabel}] of records.entries()){
+        const desc=smsMediaDescription(descriptions[index]);
+        if(!outgoing||!desc)continue;
+        const tag=outgoing.mes.match(/<!--\s*tel:out:(\{[\s\S]*?\})\s*-->/);
+        if(!tag)continue;
+        const data=parsePhoneJson(tag[1]);
+        if(!data)continue;
+        const old=tag[0]+'\n'+visible+' '+photoTok;
+        const updated='<!--tel:out:'+JSON.stringify({...data,photo:desc})+'-->\n'+visible+' '+photoLabel.slice(0,-1)+': '+desc+'*';
+        if(replacePhoneMessageTag(outgoing,old,updated)){
+            changed=true;
+            const ctx=SillyTavern.getContext(),id=ctx.chat.indexOf(outgoing);
+            if(id>=0)ctx.updateMessageBlock?.(id,outgoing);
+        }
+    }
+    if(changed){invalidateChatCache();await saveChatConditional();}
+}
 async function doSend(key,opts={}) {
     if(batchSending||sending)return;
     if(opts.text!==undefined)return sendSmsSingle(key,opts);
@@ -6849,13 +6884,14 @@ async function doSend(key,opts={}) {
     const target=getThread(key),batchId=Date.now().toString(36);
     const queue=smsQueue(key),items=takeSmsQueue(key),images=items.map(item=>item.attachment?.image).filter(Boolean);
     const circles=items.filter(item=>item.attachment?.mediaKind==='circle').map(item=>item.attachment.image);
+    const mediaRecords=[];
     batchSending=true;
     const button=document.getElementById('gp-send');
     if(button)button.disabled=true;
     try{
         for(let index=0;index<items.length;index++){
             if(getMeta()!==owner){queue.unshift(...items.slice(index));return;}
-            const sent=await sendSmsSingle(key,{...items[index],target,batchId,deferReply:true});
+            const sent=await sendSmsSingle(key,{...items[index],target,batchId,deferReply:true,mediaRecords});
             if(!sent){queue.unshift(...items.slice(index));return;}
         }
         if(getMeta()!==owner||!phoneActivityAllowed(version))return;
@@ -6863,6 +6899,7 @@ async function doSend(key,opts={}) {
         const thread=getThread(key);if(!thread)return;
         const name=thread.originalName||thread.name||key;
         const reply=await generatePrivateSmsReply({threadKey:key,contactName:name,isGroup:!!thread.isGroup,members:thread.members||[],circles,image:images.length?images:null});
+        if(getMeta()===owner&&phoneActivityAllowed(version))await saveSmsDescriptions(mediaRecords,reply);
         if(getMeta()===owner&&phoneActivityAllowed(version))await insertGhostReply(name,privateSmsReplyTags(thread,reply));
     }catch(error){console.warn('[GlassPhone] SMS batch:',error);if(getMeta()===owner)toast(circles.some(isVideoMedia)?'Нет ответа на кружок. Проверь поддержку видео и размер файла в профиле СМС.':'Серия отправлена, но ответ не получен — нажми перегенерацию','fa-circle-exclamation');}
     finally{batchSending=false;sending=false;typingKey=null;render();updateFabBadge();applyChatHiding();}
@@ -6907,7 +6944,9 @@ async function sendSmsSingle(key, opts = {}) {
     const visible = isGroup
         ? (en ? `[${kindTok} to chat «${name}»]` : `[${kindTok} в чат «${name}»]`)
         : `[${kindTok} → ${name}]`;
-    const photoTok = attachment?.mediaKind==='circle'?(en?'*video message*':'*кружок*'):en ? '*photo*' : '*фото*';
+    const photoLabel = attachment?.mediaKind==='circle'?(en?'*video message*':'*кружок*'):en ? '*photo*' : '*фото*';
+    const initialDesc=smsMediaDescription(attachment?.description);
+    const photoTok=initialDesc&&!/^(gif|video)$/i.test(initialDesc)?photoLabel.slice(0,-1)+': '+initialDesc+'*':photoLabel;
     // Скрин виден и модели: она должна понимать, ЧТО именно переслали
     const shotTok = shot ? `*${shot.app === 'msg' ? (en ? 'forwarded' : 'переслано') : (en ? 'screenshot' : 'скрин')}: ${shotLabel(shot)}*` : '';
     const bodyMes = `${marker}\n${visible} ${draftImg ? photoTok + ' ' : ''}${shotTok ? shotTok + ' ' : ''}${text}`;
@@ -6943,6 +6982,8 @@ async function sendSmsSingle(key, opts = {}) {
             invalidateChatCache();
             await saveChatConditional();
         }
+        const record={outgoing,visible,photoTok,photoLabel};
+        if(draftImg)opts.mediaRecords?.push(record);
         if(opts.deferReply)return true;
         applyChatHiding();
         if (!phoneActivityAllowed(activityVersion)) return;
@@ -6953,16 +6994,8 @@ async function sendSmsSingle(key, opts = {}) {
         const reply = await generatePrivateSmsReply({threadKey:key, contactName:name, isGroup,
             members:thread.members || [], circles:attachment?.mediaKind==='circle'?[draftImg]:[],image:draftImg});
         if (getMeta() !== owner || !phoneActivityAllowed(activityVersion)) return;
-        if (draftImg && reply.desc && outgoing) {
-            outgoing.mes = outgoing.mes.replace(photoTok, `${photoTok.slice(0,-1)}: ${reply.desc}*`);
-            const tag = outgoing.mes.match(/<!--\s*tel:out:(\{[\s\S]*?\})\s*-->/)?.[0];
-            if (tag) {
-                const data = parsePhoneJson(tag.match(/\{[\s\S]*\}/)[0]);
-                replacePhoneMessageTag(outgoing,tag,`<!--tel:out:${JSON.stringify({...data,photo:reply.desc})}-->`);
-            }
-            invalidateChatCache();
-            await saveChatConditional();
-        }
+        if(draftImg)await saveSmsDescriptions([record],reply);
+        if(getMeta()!==owner)return;
         await insertGhostReply(name,privateSmsReplyTags(thread,reply));
     } catch (e) {
         if (e.name === 'AbortError') return;

@@ -21,6 +21,7 @@ import { saveBase64AsFile } from '../../../utils.js';
 import { extensionNames, extension_settings } from '../../../extensions.js';
 import { getMeta, saveMeta, keyOf, scanChat, getSettings, stripThink, textMentionsName, stripHandle, isBanned, displayName, getRpDateTime, extractTemporalContext, isUserName, isAppJournal, getPhoneMessageText, contactOriginalName, contactIdentityPrompt, resolveContactKey } from './state.js';
 import { buildPhoneImageContext, applyPhoneImagePresets, containsPresetName } from './image-context.js';
+import { sheetPrompt, encodeCircleGif } from './circle-gif.js';
 import { generateIsolatedImage, imageProviderSupportsReferences } from './image-provider.js';
 import { resolvePhoneImageAspect } from './image-aspect.js';
 import { personaImageTags, isolateShopImageSettings, shopProductTags, shopBooruPrompt } from './shop-image.js';
@@ -1578,7 +1579,7 @@ When asked for a short video message (кружок), you may send "circle":"brie
 Optional "voice":true marks a spoken transcript; "photo":"visible scene" describes an MMS the speaker actually sends. Optional "forward":{"app":"msg","messages":[{"author":"original speaker","text":"shared line"}]} may share excerpts from the replying character's own correspondence, consistent with established events. It never grants access to another phone.
 ${regenerate ? 'This replaces wording of an existing reply. Do not repeat or create financial/calendar actions.' : privateBankPrompt(isGroup ? 'the named sender of each reply (an established group member)' : contactName) + (isPhoneAppInstalled('bank') ? ' Put payments in that sender\'s reply object.' : '') + (isPhoneAppInstalled('calendar') ? ' Optional "plans" in that reply records only a newly confirmed agreement from this conversation: {"date":"DD.MM.YYYY","time":"HH:MM","text":"specific plan","who":"user|char|both"}. To explicitly cancel/complete/reschedule a plan already discussed here, use its exact text with "status":"cancelled|done|open" and date/time when known. Suggestions and time passing are not completion; never invent user actions or repeat recorded plans.' : '')}
 ${uiLangLine()}
-Return JSON only: {"photo_description":"","replies":[{"from":"canonical sender","text":"message"${isPhoneAppInstalled('bank')?',"bank":[]':''}${isPhoneAppInstalled('calendar')?',"plans":[]':''}}]}.`;
+Return JSON only: {"photo_description":"",${Array.isArray(image)&&image.length>1?'"photo_descriptions":["one concise factual description per attachment, in order, exactly '+image.length+' entries, empty string for unreadable media"],':''}"replies":[{"from":"canonical sender","text":"message"${isPhoneAppInstalled('bank')?',"bank":[]':''}${isPhoneAppInstalled('calendar')?',"plans":[]':''}}]}.`;
     const stickerIds=(owner.stickers||[]).slice(0,12).map(item=>({id:item.id,description:item.description,caption:item.caption}));
     const raw = await socialGen(prompt+'\nOptional reaction on the latest USER SMS: each reply may include reaction with one of '+SMS_REACTIONS.map(r=>r.emoji).join(' ') +'. Use it only when emotionally appropriate to that specific user message, not automatically; omit otherwise. Never react to your own messages.\n'+CHAT_MEDIA_DIRECTIVE+'\nSaved stickers: '+JSON.stringify(stickerIds), { app: phoneAppForThread(threadKey || contactName), maxTokens: 2200, image, nativeCircles, prefill: '{"photo_description":"' });
     if (getMeta() !== owner || !phoneActivityAllowed(activityVersion)) throw Object.assign(new Error('Запрос отменён'), { name: 'AbortError' });
@@ -1602,7 +1603,7 @@ Return JSON only: {"photo_description":"","replies":[{"from":"canonical sender",
     }
     for(const reply of replies)delete reply.media;
     for(let i=replies.length-1;i>=0;i--)if(!replies[i].text&&!replies[i].img&&!replies[i].photo&&!replies[i].forward)replies.splice(i,1);
-    return { desc: String(obj.photo_description || '').trim().replace(/\s*\n+\s*/g, ' ').slice(0, 3000), replies };
+    return { descriptions:Array.isArray(obj.photo_descriptions)?obj.photo_descriptions:[], desc: String(obj.photo_description || '').trim().replace(/\s*\n+\s*/g, ' ').slice(0, 3000), replies };
 }
 
 // Толерантный парс JSON-ОБЪЕКТА из ответа модели
@@ -3162,6 +3163,40 @@ export async function circleReferences(sender){
     }));
 }
 
+export async function generateGifCircle(description,key,refs=[]){
+    const owner=getMeta(),ctl=new AbortController(),signal=ctl.signal;
+    _imgAborts.get(key)?.abort();
+    _imgAborts.set(key,ctl);
+    phoneImageControllers.add(ctl);
+    try{
+        const mod=await loadImageExt(),st=getSettings();
+        if(!mod)throw Error('Image provider unavailable');
+        const profile=_imgProfile(st.imageGenProfileId);
+        const settings=structuredClone(mod.settings?.getSettings?.()||imgBucket()||{});
+        if(profile)for(const [k,v] of Object.entries(profile))if(!['id','name'].includes(k)&&v!==undefined)settings[k]=v;
+        Object.assign(settings,{model:effectiveModel(settings),maxRetries:0,overrideAspectRatio:false,overrideImageSize:false,
+            aspectRatio:'1:1',sendCharAvatar:false,sendUserAvatar:false,autoDetectNames:false,imageContextEnabled:false,
+            optionalAvatarSending:false,optionalWardrobeSending:false,naisteraSendCharAvatar:false,naisteraSendUserAvatar:false,
+            swSendOutfitImageBot:false,swSendOutfitImageUser:false,videoTestMode:false});
+        const check=()=>{if(signal.aborted||getMeta()!==owner)throw new ImageGenCancelled();};
+        const prompt=sheetPrompt(description,refs);
+        const contacts=refs.map((r,i)=>({name:'Subject '+(i+1),src:r.image,imagePath:r.image,description:r.description||''}));
+        if(refs.length&&!await imageProviderSupportsReferences(mod,settings))throw Error('Image model does not support references');
+        check();
+        const sheet=mod.builtin?await _generateViaBuiltin({kind:'gifSheet',aspect:'1:1'},{prompt,signal,contactReferences:contacts}):
+            await generateIsolatedImage(mod,prompt,null,null,{providerSettings:settings,signal,aspectRatio:'1:1',videoTestMode:false,
+                referencePolicy:refs.length?'contacts':'none',includeReferencePromptBlocks:false,phoneContactReferences:contacts},[]);
+        check();
+        const gif=await encodeCircleGif(sheet?.dataUrl||sheet,signal);
+        check();
+        if(!gif)throw Error('GIF save failed');
+        return gif;
+    }finally{
+        phoneImageControllers.delete(ctl);
+        if(_imgAborts.get(key)===ctl)_imgAborts.delete(key);
+    }
+}
+
 export async function generateCircle(description,key,refs=[]){
     const config=currentVideoConfig();
     if(!config)throw new Error('Выбери профиль в настройках генерации видео');
@@ -3707,6 +3742,7 @@ async function _generateViaBuiltin(post, { prompt, wantChar, isUserPost, scene =
         let nsrc = nurl;
         const nb64 = nurl.replace(/^data:[^;]+;base64,/i, '');
         if (nb64 && nb64 !== nurl) {
+            if(post.kind==='gifSheet')return nurl;
             try { nsrc = await saveBase64AsFile(nb64, 'glassphone', `iggen_${Date.now()}`, /png/i.test(nurl) ? 'png' : 'jpeg'); }
             catch (e) { /* оставляем dataURL */ }
         }
@@ -3784,6 +3820,7 @@ async function _generateViaBuiltin(post, { prompt, wantChar, isUserPost, scene =
     }
 
     let src = `data:${mime};base64,${b64}`;
+    if(post.kind==='gifSheet')return src;
     try {
         src = await saveBase64AsFile(b64, 'glassphone', `iggen_${Date.now()}`, mime.includes('png') ? 'png' : 'jpeg');
     } catch (e) { /* оставляем dataURL */ }

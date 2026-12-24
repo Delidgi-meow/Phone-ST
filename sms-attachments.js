@@ -1,7 +1,7 @@
 import { enqueueSms } from './sms-batch.js';
 import { uploadPhoneMedia, isVideoMedia, isGifMedia, circleHtml, bindCircles } from './phone-media.js';
 import { getMeta, isPhoneAppInstalled, phoneAppForThread } from './state.js';
-import { getUserName, isImageGenAvailable, generatePostImage, generateCircle, circleReferences, currentVideoConfig, cancelImageGen } from './social.js';
+import { getUserName, isImageGenAvailable, generatePostImage, generateCircle, generateGifCircle, circleReferences, currentVideoConfig, cancelImageGen } from './social.js';
 import { openPhoneSheet, closePhoneSheet } from './phone-modal.js';
 import { lang } from './i18n.js';
 import { openStickerPicker } from './sticker-picker.js';
@@ -14,7 +14,7 @@ export function setSmsAttachment(key,value){const owner=getMeta();if(!drafts.has
 export function openSmsAttachments(host,thread,api) {
     const owner=getMeta(),phoneApp=phoneAppForThread(thread.key),view='thread:'+thread.key;
     const current=shade=>getMeta()===owner&&shade.isConnected&&isPhoneAppInstalled(phoneApp);
-    const shade=openPhoneSheet(host,L('Прикрепить','Attach'),'<div class="gp-sms-photo-menu"><button type="button" data-photo-pick><i class="fa-solid fa-image"></i><span>'+L('Фото, видео или GIF','Photo, video or GIF')+'</span></button><button type="button" data-photo-create><i class="gp-event-sparkles"></i><span>'+L('Создать по описанию','Create from description')+'</span></button><button type="button" data-circle-pick><i class="fa-solid fa-circle-play"></i><span>'+L('Кружок из видео или GIF','Video or GIF as a circle')+'</span></button><button type="button" data-circle-create><i class="fa-solid fa-video"></i><span>'+L('Создать кружок по описанию','Generate a video circle')+'</span></button><input type="file" data-photo-file multiple accept="image/*,video/mp4,video/webm,video/quicktime" hidden><p role="status" data-photo-status></p></div>',view);
+    const shade=openPhoneSheet(host,L('Прикрепить','Attach'),'<div class="gp-sms-photo-menu"><button type="button" data-photo-pick><i class="fa-solid fa-image"></i><span>'+L('Фото, видео или GIF','Photo, video or GIF')+'</span></button><button type="button" data-photo-create><i class="gp-event-sparkles"></i><span>'+L('Создать по описанию','Create from description')+'</span></button><button type="button" data-circle-pick><i class="fa-solid fa-circle-play"></i><span>'+L('Кружок из видео или GIF','Video or GIF as a circle')+'</span></button><button type="button" data-gif-create><i class="fa-solid fa-film"></i><span>'+L('GIF-кружок из одной картинки','GIF circle from one image')+'</span></button><button type="button" data-circle-create><i class="fa-solid fa-video"></i><span>'+L('Создать кружок по описанию','Generate a video circle')+'</span></button><input type="file" data-photo-file multiple accept="image/*,video/mp4,video/webm,video/quicktime" hidden><p role="status" data-photo-status></p></div>',view);
     const input=shade.querySelector('[data-photo-file]');
     const stickers=document.createElement('button');stickers.type='button';stickers.innerHTML='<i class="fa-regular fa-face-smile"></i><span>'+L('Стикеры','Stickers')+'</span>';shade.querySelector('.gp-sms-photo-menu').insertBefore(stickers,input);
     stickers.onclick=()=>{if(!current(shade))return;openStickerPicker(host,{phoneApp,view,selected:attachment=>{if(getMeta()!==owner)return;setSmsAttachment(thread.key,attachment);api.attached();}});};
@@ -28,6 +28,7 @@ export function openSmsAttachments(host,thread,api) {
     }
     shade.querySelector('[data-photo-pick]').onclick=()=>pick(false);
     shade.querySelector('[data-circle-pick]').onclick=()=>pick(true);
+    shade.querySelector('[data-gif-create]').onclick=()=>openSmsImageCreator(host,thread,api,'gif');
     shade.querySelector('[data-circle-create]').onclick=()=>openSmsImageCreator(host,thread,api,true);
     input.onchange=async()=>{
         const files=Array.from(input.files||[]);
@@ -62,9 +63,10 @@ export function openSmsAttachments(host,thread,api) {
 
 export function openSmsImageCreator(host,thread,api,circle=false) {
     const owner=getMeta(),phoneApp=phoneAppForThread(thread.key),key='sms-photo-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7);
-    const shade=openPhoneSheet(host,circle?L('Видеокружок','Video circle'):L('Фото по описанию','Photo from description'),'<form class="gp-group-composer gp-sms-photo-form"><label>'+L('Что должно быть на фото','What should be in the photo')+'<textarea name="description" maxlength="2000" rows="4" required placeholder="'+L('Например: чашка кофе у окна, вечерний свет','For example: a cup of coffee by the window, evening light')+'"></textarea></label><label>'+L('Формат','Format')+'<select name="aspect"><option value="1:1">1:1</option><option value="9:16">9:16</option><option value="16:9">16:9</option></select></label><p role="status" data-photo-status></p><div class="gp-sms-photo-preview" data-photo-preview hidden></div><div class="gp-sms-photo-actions"><button type="submit" class="gp-web-primary" data-photo-generate>'+L('Создать фото','Generate photo')+'</button><button type="button" class="gp-web-textbutton" data-photo-cancel hidden>'+L('Остановить','Stop')+'</button><button type="button" class="gp-web-primary" data-photo-attach hidden>'+L('Прикрепить','Attach')+'</button></div></form>','thread:'+thread.key);
+    const gif=circle==='gif';
+    const shade=openPhoneSheet(host,gif?L('GIF-кружок','GIF circle'):circle?L('Видеокружок','Video circle'):L('Фото по описанию','Photo from description'),'<form class="gp-group-composer gp-sms-photo-form"><label>'+L('Что должно быть на фото','What should be in the photo')+'<textarea name="description" maxlength="2000" rows="4" required placeholder="'+L('Например: чашка кофе у окна, вечерний свет','For example: a cup of coffee by the window, evening light')+'"></textarea></label><label>'+L('Формат','Format')+'<select name="aspect"><option value="1:1">1:1</option><option value="9:16">9:16</option><option value="16:9">16:9</option></select></label><p role="status" data-photo-status></p><div class="gp-sms-photo-preview" data-photo-preview hidden></div><div class="gp-sms-photo-actions"><button type="submit" class="gp-web-primary" data-photo-generate>'+L('Создать фото','Generate photo')+'</button><button type="button" class="gp-web-textbutton" data-photo-cancel hidden>'+L('Остановить','Stop')+'</button><button type="button" class="gp-web-primary" data-photo-attach hidden>'+L('Прикрепить','Attach')+'</button></div></form>','thread:'+thread.key);
     const form=shade.querySelector('form'),status=shade.querySelector('[data-photo-status]'),generate=shade.querySelector('[data-photo-generate]'),attach=shade.querySelector('[data-photo-attach]'),cancel=shade.querySelector('[data-photo-cancel]');
-    const config=circle?currentVideoConfig():null;
+    const config=gif?{canReference:true}:circle?currentVideoConfig():null;
     let refs=[];
     const useRef=document.createElement('input');
     useRef.type='checkbox';
@@ -77,8 +79,9 @@ export function openSmsImageCreator(host,thread,api,circle=false) {
 
         form.elements.description.closest('label').firstChild.textContent=L('Что происходит в кружочке','Describe the action');
         form.elements.description.placeholder=L('Кот сонно моргает и тянется к камере','A sleepy cat blinks and reaches for the camera');
-        generate.textContent=L('Создать видео','Generate video');
-        if(config)status.textContent=[config.profile.label,config.model,config.seconds?config.seconds+L(' сек',' s'):'',L('Генерация может быть платной.','Charges may apply.')].filter(Boolean).join(' · ');
+        generate.textContent=gif?L('Создать GIF','Create GIF'):L('Создать видео','Generate video');
+        if(gif)status.textContent=L('Одна генерация изображения · 9 кадров · без звука.','One image generation · 9 frames · silent.');
+        else if(config)status.textContent=[config.profile.label,config.model,config.seconds?config.seconds+L(' сек',' s'):'',L('Генерация может быть платной.','Charges may apply.')].filter(Boolean).join(' · ');
     }
     if(circle&&!config){
         generate.disabled=true;
@@ -120,11 +123,11 @@ export function openSmsImageCreator(host,thread,api,circle=false) {
         const description=form.elements.description.value.trim();if(!description)return;
         const request=++revision,active=()=>current()&&request===revision;
         if(circle&&!config)return;
-        busy=true;useRef.disabled=true;generate.disabled=true;attach.disabled=true;cancel.hidden=false;form.elements.description.disabled=true;form.elements.aspect.disabled=true;status.textContent=circle?L('Создаю видео…','Generating video…'):L('Готовлю изображение…','Preparing image…');
+        busy=true;useRef.disabled=true;generate.disabled=true;attach.disabled=true;cancel.hidden=false;form.elements.description.disabled=true;form.elements.aspect.disabled=true;status.textContent=gif?L('Собираю GIF…','Creating GIF…'):circle?L('Создаю видео…','Generating video…'):L('Готовлю изображение…','Preparing image…');
         try{
-            if(!circle&&!await isImageGenAvailable())throw new Error(L('Настрой подключение для картинок в настройках телефона.','Configure the image connection in phone settings.'));
+            if((!circle||gif)&&!await isImageGenAvailable())throw new Error(L('Настрой подключение для картинок в настройках телефона.','Configure the image connection in phone settings.'));
             if(!active())return;
-            const image=circle?await generateCircle(description,key,useRef.checked?refs:[]):await generatePostImage({ak:'user',author:getUserName(),kind:'ig',imgDesc:description,aspect:form.elements.aspect.value},text=>{if(active())status.textContent=text;},key,{phoneApp,regeneratePrompt:true,descriptionOnly:true});
+            const image=circle?await (gif?generateGifCircle:generateCircle)(description,key,useRef.checked?refs:[]):await generatePostImage({ak:'user',author:getUserName(),kind:'ig',imgDesc:description,aspect:form.elements.aspect.value},text=>{if(active())status.textContent=text;},key,{phoneApp,regeneratePrompt:true,descriptionOnly:true});
             if(!active())return;
             result={image,description,...(circle?{mediaKind:"circle"}:{})};const preview=shade.querySelector('[data-photo-preview]');preview.innerHTML=circle?circleHtml(image):'<img src="'+esc(image)+'" alt="'+esc(description)+'">';preview.hidden=false;attach.hidden=false;generate.textContent=L('Другой вариант','Another version');status.textContent=circle?L('Кружок готов','Video ready'):L('Фото готово. Нажми «Прикрепить», чтобы добавить его к сообщению.','Photo ready. Attach it to your message.');
         }catch(error){if(current())status.textContent=error.name==='ImageGenCancelled'||error.name==='AbortError'?L('Генерация остановлена.','Generation stopped.'):String(error.message||error);}
